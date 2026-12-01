@@ -28,7 +28,7 @@ class RestoreInspectorAlcantaraCommand extends Command
 
     private const EMAIL = 'danilo.alcantara@agrovision.grupoindelsi.com';
 
-  public function handle(): int
+    public function handle(): int
     {
         $tenantId = (string) $this->option('tenant');
         $tenant = Tenant::on('central')->find($tenantId);
@@ -92,12 +92,8 @@ class RestoreInspectorAlcantaraCommand extends Command
                 'is_active' => true,
                 'deactivated_at' => null,
             ]);
-            if ($this->confirm('El usuario ya existía. ¿Generar nueva contraseña?', true)) {
-                $user->update(['password' => Hash::make($plainPassword)]);
-            } else {
-                $plainPassword = '(sin cambio — usa la contraseña anterior)';
-            }
-            $this->info("Usuario actualizado (id {$user->id}).");
+            $user->update(['password' => Hash::make($plainPassword)]);
+            $this->info("Usuario actualizado (id {$user->id}); contraseña renovada.");
         }
 
         if (! $user->hasRole(SystemRoles::INSPECTOR)) {
