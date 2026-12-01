@@ -1,4 +1,4 @@
-import { Pencil, Shield, Trash2, Users } from 'lucide-react';
+import { Pencil, Shield, Trash2, UserCheck, Users } from 'lucide-react';
 import { router, usePage } from '@inertiajs/react';
 import { useCallback, useMemo } from 'react';
 import {
@@ -28,6 +28,7 @@ export type UserRoleRef = {
 export type UserItem = {
     id: number | string;
     pending_sync?: boolean;
+    is_active?: boolean;
     name: string;
     email: string;
     document_type?: string | null;
@@ -74,6 +75,7 @@ type Props = {
     onEdit: (user: UserItem) => void;
     onDelete: (user: UserItem) => void;
     onAssignRoles: (user: UserItem) => void;
+    onReactivate?: (user: UserItem) => void;
 };
 
 type RoleFilter = 'all' | 'none' | string;
@@ -106,17 +108,20 @@ function UserActions({
     onEdit,
     onDelete,
     onAssignRoles,
+    onReactivate,
 }: {
     user: UserItem;
     currentUserId?: number;
     onEdit: (user: UserItem) => void;
     onDelete: (user: UserItem) => void;
     onAssignRoles: (user: UserItem) => void;
+    onReactivate?: (user: UserItem) => void;
 }) {
     const { can } = useCan();
     const isSelf = currentUserId === user.id;
+    const isActive = user.is_active !== false;
     const canUpdate = can('users.update');
-    const canDelete = can('users.delete') && !isSelf;
+    const canDelete = can('users.delete') && !isSelf && isActive;
 
     return (
         <RowActionsMenu
@@ -141,11 +146,20 @@ function UserActions({
                 canDelete
                     ? {
                           key: 'delete',
-                          label: 'Eliminar',
+                          label: 'Desactivar',
                           icon: Trash2,
                           tone: 'danger' as const,
                           separatorBefore: true,
                           onSelect: () => onDelete(user),
+                      }
+                    : null,
+                ! isActive && canUpdate && onReactivate
+                    ? {
+                          key: 'reactivate',
+                          label: 'Reactivar',
+                          icon: UserCheck,
+                          separatorBefore: true,
+                          onSelect: () => onReactivate(user),
                       }
                     : null,
             ].filter((item): item is NonNullable<typeof item> => Boolean(item))}
@@ -160,6 +174,7 @@ export function UsersTable({
     onEdit,
     onDelete,
     onAssignRoles,
+    onReactivate,
 }: Props) {
     const { auth } = usePage().props as { auth: Auth };
     const currentUserId = auth.user?.id;
@@ -234,6 +249,13 @@ export function UsersTable({
                     <div className="flex min-w-0 flex-col leading-tight">
                         <span className="flex items-center gap-2 truncate text-sm font-semibold text-foreground">
                             {user.name}
+                            {user.is_active === false ? (
+                                <StatBadge
+                                    label="Inactivo"
+                                    value=""
+                                    variant="default"
+                                />
+                            ) : null}
                             {user.pending_sync ? (
                                 <StatBadge
                                     label="En dispositivo"
@@ -342,12 +364,13 @@ export function UsersTable({
                             onEdit={onEdit}
                             onDelete={onDelete}
                             onAssignRoles={onAssignRoles}
+                            onReactivate={onReactivate}
                         />
                     </div>
                 ),
             },
         ],
-        [currentUserId, onAssignRoles, onDelete, onEdit],
+        [currentUserId, onAssignRoles, onDelete, onEdit, onReactivate],
     );
 
     return (

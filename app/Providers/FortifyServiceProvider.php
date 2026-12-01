@@ -2,11 +2,14 @@
 
 namespace App\Providers;
 
+use App\Models\User;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Laravel\Fortify\Fortify;
 
@@ -35,7 +38,22 @@ class FortifyServiceProvider extends ServiceProvider
      */
     private function configureActions(): void
     {
-        //
+        Fortify::authenticateUsing(function (Request $request) {
+            $email = (string) $request->input(Fortify::username(), '');
+            $user = User::query()->where('email', $email)->first();
+
+            if ($user === null || ! Hash::check((string) $request->input('password'), (string) $user->password)) {
+                return null;
+            }
+
+            if (! $user->isActive()) {
+                throw ValidationException::withMessages([
+                    Fortify::username() => 'Tu cuenta está inactiva. Pide a un administrador que la reactive.',
+                ]);
+            }
+
+            return $user;
+        });
     }
 
     /**

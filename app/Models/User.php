@@ -27,6 +27,8 @@ use Spatie\Permission\Traits\HasRoles;
  * @property string|null $phone
  * @property int|null $place_id
  * @property bool $is_support
+ * @property bool $is_active
+ * @property Carbon|null $deactivated_at
  * @property Carbon|null $email_verified_at
  * @property string $password
  * @property string|null $two_factor_secret
@@ -36,7 +38,7 @@ use Spatie\Permission\Traits\HasRoles;
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
-#[Fillable(['name', 'email', 'document_type', 'document_number', 'phone', 'place_id', 'password', 'is_support'])]
+#[Fillable(['name', 'email', 'document_type', 'document_number', 'phone', 'place_id', 'password', 'is_support', 'is_active', 'deactivated_at'])]
 #[Hidden(['password', 'two_factor_secret', 'two_factor_recovery_codes', 'remember_token'])]
 class User extends Authenticatable implements PasskeyUser
 {
@@ -60,7 +62,23 @@ class User extends Authenticatable implements PasskeyUser
             'password' => 'hashed',
             'two_factor_confirmed_at' => 'datetime',
             'is_support' => 'boolean',
+            'is_active' => 'boolean',
+            'deactivated_at' => 'datetime',
         ];
+    }
+
+    public function isActive(): bool
+    {
+        return (bool) ($this->is_active ?? true);
+    }
+
+    /**
+     * @param  Builder<User>  $query
+     * @return Builder<User>
+     */
+    public function scopeActive($query)
+    {
+        return $query->where('is_active', true);
     }
 
     public function place(): BelongsTo

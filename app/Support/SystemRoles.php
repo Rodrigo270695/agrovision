@@ -173,6 +173,7 @@ final class SystemRoles
     public static function coordinators(): Collection
     {
         return User::role(self::COORDINADOR)
+            ->active()
             ->orderBy('name')
             ->get(['id', 'name', 'email']);
     }
@@ -183,6 +184,7 @@ final class SystemRoles
     public static function inspectors(): Collection
     {
         return User::role(self::INSPECTOR)
+            ->active()
             ->orderBy('name')
             ->get(['id', 'name', 'email']);
     }

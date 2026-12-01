@@ -47,10 +47,10 @@ export function UserDeleteModal({ open, user, onClose }: Props) {
             open={open}
             onClose={handleClose}
             onConfirm={handleConfirm}
-            title="Eliminar usuario"
-            description="Confirma si deseas eliminar este usuario del sistema."
+            title="Desactivar usuario"
+            description="El usuario no podrá ingresar, pero se conservan sus inspecciones, inducciones y demás registros."
             itemName={user?.name}
-            confirmLabel="Eliminar usuario"
+            confirmLabel="Desactivar usuario"
             processing={processing}
         />
     );

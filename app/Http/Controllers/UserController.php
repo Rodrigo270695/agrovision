@@ -136,6 +136,8 @@ class UserController extends Controller
             'place_id' => $data['place_id'] ?? null,
             'password' => $data['password'],
             'email_verified_at' => now(),
+            'is_active' => true,
+            'deactivated_at' => null,
         ]);
 
         $this->syncPlaces($user, $user->place_id ? [$user->place_id] : []);
@@ -242,11 +244,60 @@ class UserController extends Controller
             ]);
         }
 
-        $user->delete();
+        $user->update([
+            'is_active' => false,
+            'deactivated_at' => now(),
+        ]);
+
+        ActivityLogger::write([
+            'action' => 'deactivate',
+            'module' => 'Usuarios',
+            'record_type' => 'User',
+            'record_id' => $user->id,
+            'record_code' => $user->email,
+            'is_alert' => true,
+            'alert_reason' => 'Usuario desactivado: '.$user->name,
+        ]);
 
         return IndexedRedirect::toIndex($request, 'users.index', [
             'type' => 'success',
-            'message' => 'Usuario eliminado correctamente.',
+            'message' => 'Usuario desactivado. Ya no podrá ingresar; sus registros se conservan.',
+        ]);
+    }
+
+    public function reactivate(Request $request, User $user): RedirectResponse
+    {
+        if ($this->isProtected($user)) {
+            return back()->with('toast', [
+                'type' => 'error',
+                'message' => 'Este usuario está protegido.',
+            ]);
+        }
+
+        if ($user->isActive()) {
+            return back()->with('toast', [
+                'type' => 'info',
+                'message' => 'El usuario ya está activo.',
+            ]);
+        }
+
+        $user->update([
+            'is_active' => true,
+            'deactivated_at' => null,
+        ]);
+
+        ActivityLogger::write([
+            'action' => 'reactivate',
+            'module' => 'Usuarios',
+            'record_type' => 'User',
+            'record_id' => $user->id,
+            'record_code' => $user->email,
+            'alert_reason' => 'Usuario reactivado: '.$user->name,
+        ]);
+
+        return IndexedRedirect::toIndex($request, 'users.index', [
+            'type' => 'success',
+            'message' => 'Usuario reactivado correctamente.',
         ]);
     }
 

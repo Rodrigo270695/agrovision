@@ -81,6 +81,10 @@ Route::middleware(['web', EnsureTenantContext::class])->group(function () {
             ->middleware('permission:users.delete')
             ->name('users.destroy');
 
+        Route::post('usuarios/{user}/reactivar', [UserController::class, 'reactivate'])
+            ->middleware('permission:users.update')
+            ->name('users.reactivate');
+
         Route::get('auditoria', [\App\Http\Controllers\AuditController::class, 'index'])
             ->middleware('permission:audit.view')
             ->name('audit.index');

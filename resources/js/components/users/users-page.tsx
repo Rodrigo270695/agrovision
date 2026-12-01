@@ -64,6 +64,18 @@ export function UsersPage() {
         setEditingUser(null);
     };
 
+    const reactivateUser = (user: UserItem) => {
+        if (!can('users.update')) {
+            return;
+        }
+
+        router.post(
+            `/usuarios/${user.id}/reactivar`,
+            {},
+            { preserveScroll: true },
+        );
+    };
+
     const openDelete = (user: UserItem) => {
         if (!can('users.delete')) {
             return;
@@ -138,6 +150,7 @@ export function UsersPage() {
                     onEdit={openEdit}
                     onDelete={openDelete}
                     onAssignRoles={openRoles}
+                    onReactivate={reactivateUser}
                 />
             </PlatformContentPanel>
 
