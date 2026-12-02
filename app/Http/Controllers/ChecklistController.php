@@ -65,7 +65,7 @@ class ChecklistController extends Controller
         $validated = $request->validate([
             'search' => ['nullable', 'string', 'max:255'],
             'template_type' => ['nullable', 'string', 'max:50', Rule::exists('checklist_templates', 'type')],
-            'status' => ['nullable', Rule::in(['draft', 'completed'])],
+            'status' => ['nullable', Rule::in(['draft', 'completed', 'pending'])],
             'date_from' => ['nullable', 'date'],
             'date_to' => ['nullable', 'date'],
             'inspector_id' => ['nullable', 'integer'],
@@ -126,15 +126,13 @@ class ChecklistController extends Controller
             $query->whereHas('template', fn ($q) => $q->where('type', $templateType));
         }
 
-        if ($status) {
-            $query->where('status', $status);
-        }
+        $this->applyChecklistStatusFilter($query, $status);
 
         if ($inspectorId) {
             $query->where('created_by', $inspectorId);
         }
 
-        $this->applyInspectionDateRange($query, $dateFrom, $dateTo);
+        $this->applyInspectionDateRange($query, $dateFrom, $dateTo, $status);
 
         if ($sort === 'first_inspected_on') {
             $directionSql = $direction === 'asc' ? 'asc' : 'desc';
@@ -286,6 +284,10 @@ class ChecklistController extends Controller
             'stats' => [
                 'total' => (clone $statsQuery)->count(),
                 'draft' => (clone $statsQuery)->where('status', 'draft')->count(),
+                'pending' => (clone $statsQuery)
+                    ->where('status', 'draft')
+                    ->whereNull('first_inspected_on')
+                    ->count(),
                 'completed' => (clone $statsQuery)->where('status', 'completed')->count(),
                 'page' => $checklists->currentPage().'/'.max($checklists->lastPage(), 1),
                 'on_screen' => $checklists->count(),
@@ -307,7 +309,7 @@ class ChecklistController extends Controller
             $validated = $request->validate([
                 'search' => ['nullable', 'string', 'max:255'],
                 'template_type' => ['required', 'string', 'max:50', Rule::exists('checklist_templates', 'type')],
-                'status' => ['nullable', Rule::in(['draft', 'completed'])],
+                'status' => ['nullable', Rule::in(['draft', 'completed', 'pending'])],
                 'date_from' => ['nullable', 'date'],
                 'date_to' => ['nullable', 'date'],
                 'inspector_id' => ['nullable', 'integer'],
@@ -348,15 +350,13 @@ class ChecklistController extends Controller
                 $query->whereHas('template', fn ($q) => $q->where('type', $templateType));
             }
 
-            if ($status) {
-                $query->where('status', $status);
-            }
+            $this->applyChecklistStatusFilter($query, $status);
 
             if ($inspectorId) {
                 $query->where('created_by', $inspectorId);
             }
 
-            $this->applyInspectionDateRange($query, $dateFrom, $dateTo);
+            $this->applyInspectionDateRange($query, $dateFrom, $dateTo, $status);
 
             $count = (clone $query)->count();
 
@@ -2145,14 +2145,29 @@ class ChecklistController extends Controller
         return [$from, $to];
     }
 
-    private function applyInspectionDateRange(mixed $query, ?string $from, ?string $to): void
+    private function applyChecklistStatusFilter(mixed $query, ?string $status): void
     {
+        if ($status === 'pending') {
+            $query->where('status', 'draft')->whereNull('first_inspected_on');
+
+            return;
+        }
+
+        if ($status) {
+            $query->where('status', $status);
+        }
+    }
+
+    private function applyInspectionDateRange(mixed $query, ?string $from, ?string $to, ?string $status = null): void
+    {
+        $column = $status === 'pending' ? 'created_at' : 'first_inspected_on';
+
         if ($from) {
-            $query->whereDate('first_inspected_on', '>=', $from);
+            $query->whereDate($column, '>=', $from);
         }
 
         if ($to) {
-            $query->whereDate('first_inspected_on', '<=', $to);
+            $query->whereDate($column, '<=', $to);
         }
     }
 

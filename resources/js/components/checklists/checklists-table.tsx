@@ -116,7 +116,7 @@ export type ChecklistsPagination = {
 export type ChecklistsFilters = {
     search: string;
     template_type?: string | null;
-    status?: 'draft' | 'completed' | null;
+    status?: 'draft' | 'completed' | 'pending' | null;
     date_from?: string | null;
     date_to?: string | null;
     inspector_id?: number | null;
@@ -138,7 +138,7 @@ type Props = {
 
 type SortKey = ChecklistsFilters['sort'];
 type TypeFilter = string;
-type StatusFilter = 'all' | 'draft' | 'completed';
+type StatusFilter = 'all' | 'draft' | 'completed' | 'pending';
 
 function formatDate(value?: string | null): string {
     if (!value) {
@@ -653,6 +653,7 @@ export function ChecklistsTable({
 
     const statusOptions: readonly FilterChip<StatusFilter>[] = [
         { value: 'all', label: 'Todos los estados', tone: 'default' },
+        { value: 'pending', label: 'Pendiente', tone: 'default' },
         { value: 'draft', label: 'Borrador', tone: 'warning' },
         { value: 'completed', label: 'Completado', tone: 'success' },
     ];
@@ -957,7 +958,7 @@ export function ChecklistsTable({
                                 status:
                                     value === 'all'
                                         ? null
-                                        : (value as 'draft' | 'completed'),
+                                        : (value as 'draft' | 'completed' | 'pending'),
                                 page: 1,
                             })
                         }

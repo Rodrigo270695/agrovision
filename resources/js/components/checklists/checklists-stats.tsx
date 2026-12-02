@@ -1,9 +1,17 @@
-import { FileText, ClipboardCheck, ClipboardList, LayoutGrid, CircleCheck } from 'lucide-react';
+import {
+    FileText,
+    ClipboardCheck,
+    ClipboardList,
+    LayoutGrid,
+    CircleCheck,
+    Clock,
+} from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 export type ChecklistsStatsData = {
     total: number;
     draft: number;
+    pending?: number;
     completed: number;
     page: string;
     on_screen: number;
@@ -23,6 +31,12 @@ const items = [
         label: 'Borradores',
         icon: FileText,
         className: 'bg-[#fff1e6] text-[#c2410c]',
+    },
+    {
+        key: 'pending',
+        label: 'Pendientes',
+        icon: Clock,
+        className: 'bg-[#eef1f5] text-[#64748b]',
     },
     {
         key: 'completed',
@@ -62,7 +76,9 @@ export function ChecklistsStats({ stats }: Props) {
                     <Icon className="size-3.5 shrink-0" />
                     <span>
                         {label}{' '}
-                        <strong className="font-semibold">{stats[key]}</strong>
+                        <strong className="font-semibold">
+                            {stats[key] ?? '—'}
+                        </strong>
                     </span>
                 </div>
             ))}

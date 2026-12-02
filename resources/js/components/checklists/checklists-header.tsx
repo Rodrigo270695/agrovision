@@ -31,6 +31,11 @@ export function ChecklistsHeader({
                     { label: 'Total', value: stats.total, tone: 'navy' },
                     { label: 'Borradores', value: stats.draft, tone: 'amber' },
                     {
+                        label: 'Pendientes',
+                        value: stats.pending ?? 0,
+                        tone: 'sky',
+                    },
+                    {
                         label: 'Completados',
                         value: stats.completed,
                         tone: 'emerald',
