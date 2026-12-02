@@ -461,60 +461,38 @@
     @endif
 
     <h2>Recepción del coordinador (paquete)</h2>
-    @if (! empty($batchReception))
-        <table class="meta">
-            <tr>
-                <td>
-                    <span class="label">Coordinador</span>
-                    {{ $batchReception['coordinator_name'] ?: '—' }}
-                </td>
-                <td>
-                    <span class="label">Fecha del paquete</span>
-                    {{ $batchReception['inspected_on'] ?: '—' }}
-                </td>
-                <td>
-                    <span class="label">Enviado al coordinador</span>
-                    {{ $batchReception['sent_at'] ?: '—' }}
-                </td>
-                <td>
-                    <span class="label">Estado</span>
-                    @if ($batchReception['is_signed'])
-                        Firmado
-                    @elseif (($batchReception['status'] ?? '') === 'sent')
-                        Pendiente de firma
-                    @else
-                        En preparación
-                    @endif
-                </td>
-            </tr>
-        </table>
-        @if ($batchReception['is_signed'])
-            <div style="margin-top: 6px;">
-                <div class="muted" style="margin-bottom: 3px;">
-                    Firma del coordinador
+    <table class="sig-grid">
+        <tr>
+            <td>
+                <div class="sig-label">Coordinador</div>
+                <div class="sig-name">
                     @if (! empty($batchReception['signer_name']))
-                        · {{ $batchReception['signer_name'] }}
-                    @endif
-                    @if (! empty($batchReception['signed_at']))
-                        · {{ $batchReception['signed_at'] }}
+                        {{ $batchReception['signer_name'] }}
+                    @elseif (! empty($batchReception['coordinator_name']))
+                        {{ $batchReception['coordinator_name'] }}
+                    @else
+                        —
                     @endif
                 </div>
-                @if (! empty($batchReception['signature_src']))
+                <div class="muted" style="margin-bottom: 6px;">
+                    Fecha:
+                    @if (! empty($batchReception['signed_at']))
+                        {{ $batchReception['signed_at'] }}
+                    @elseif (! empty($batchReception['inspected_on']))
+                        {{ $batchReception['inspected_on'] }}
+                    @else
+                        —
+                    @endif
+                </div>
+                @if (! empty($batchReception['is_signed']) && ! empty($batchReception['signature_src']))
                     <img class="sig-img" src="{{ $batchReception['signature_src'] }}" alt="Firma coordinador">
                 @else
-                    <div class="sig-empty">Firma registrada sin imagen</div>
+                    <div class="sig-empty">Sin firma</div>
                 @endif
-            </div>
-        @else
-            <p class="muted" style="margin-top: 6px;">
-                El coordinador aún no firma el paquete del día. La firma masiva del paquete aplica a todas las inspecciones incluidas.
-            </p>
-        @endif
-    @else
-        <p class="muted">
-            Esta inspección no está en un paquete enviado al coordinador (flujo «Enviar paquete»).
-        </p>
-    @endif
+            </td>
+            <td></td>
+        </tr>
+    </table>
 
     <h2>Firmas / responsables</h2>
     <table class="sig-grid">
