@@ -460,7 +460,7 @@
         @endif
     @endif
 
-    <h2>Recepción del coordinador (paquete)</h2>
+    <h2>Recepción del coordinador</h2>
     <table class="sig-grid">
         <tr>
             <td>
