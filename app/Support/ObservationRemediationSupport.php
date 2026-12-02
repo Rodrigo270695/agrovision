@@ -251,12 +251,18 @@ final class ObservationRemediationSupport
         }
 
         if ($checklist->second_inspected_on) {
-            $dates[2] = [
-                'on' => $checklist->second_inspected_on->copy(),
-                'time' => filled($checklist->second_inspected_time)
-                    ? (string) $checklist->second_inspected_time
-                    : null,
-            ];
+            $secondDuplicateOfFirst = $checklist->first_inspected_on !== null
+                && $checklist->second_inspected_on->toDateString() === $checklist->first_inspected_on->toDateString()
+                && (string) ($checklist->first_inspected_time ?? '') === (string) ($checklist->second_inspected_time ?? '');
+
+            if (! $secondDuplicateOfFirst) {
+                $dates[2] = [
+                    'on' => $checklist->second_inspected_on->copy(),
+                    'time' => filled($checklist->second_inspected_time)
+                        ? (string) $checklist->second_inspected_time
+                        : null,
+                ];
+            }
         }
 
         $remediations = $checklist->relationLoaded('observationRemediations')

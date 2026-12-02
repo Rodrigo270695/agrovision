@@ -266,6 +266,10 @@
     </table>
 
     <h2>Datos generales</h2>
+    @php
+        $pdfRounds = $roundSummaries ?? [];
+        $roundDateRows = $pdfRounds === [] ? [] : array_chunk($pdfRounds, 4);
+    @endphp
     <table class="meta">
         <tr>
             <td><span class="label">Conductor</span>{{ $checklist->driver_name ?: '—' }}</td>
@@ -282,16 +286,28 @@
                 {{ $checklist->license_revalidation_on?->format('d/m/Y') ?: '—' }}
             </td>
         </tr>
+        @forelse ($roundDateRows as $dateRow)
+            <tr>
+                @foreach ($dateRow as $summary)
+                    <td>
+                        <span class="label">Fecha {{ $summary['label'] }} inspección</span>
+                        {{ $fmtDate($summary['inspected_on'] ?? null, $summary['inspected_time'] ?? null) }}
+                    </td>
+                @endforeach
+                @for ($pad = count($dateRow); $pad < 4; $pad++)
+                    <td></td>
+                @endfor
+            </tr>
+        @empty
+            <tr>
+                <td colspan="4">
+                    <span class="label">Fecha inspección</span>
+                    {{ $fmtDate($checklist->first_inspected_on, $checklist->first_inspected_time) }}
+                </td>
+            </tr>
+        @endforelse
         <tr>
-            <td>
-                <span class="label">Fecha 1ra inspección</span>
-                {{ $fmtDate($checklist->first_inspected_on, $checklist->first_inspected_time) }}
-            </td>
-            <td>
-                <span class="label">Fecha 2da inspección</span>
-                {{ $fmtDate($checklist->second_inspected_on, $checklist->second_inspected_time) }}
-            </td>
-            <td colspan="2">
+            <td colspan="4">
                 <span class="label">Inspector</span>
                 {{ $checklist->creator?->name ?: '—' }}
             </td>
@@ -299,7 +315,7 @@
         <tr>
             <td colspan="4">
                 <span class="label">Inspecciones / rondas</span>
-                @forelse ($roundSummaries ?? [] as $summary)
+                @forelse ($pdfRounds as $summary)
                     <span style="display:inline-block; margin: 2px 10px 2px 0;">
                         <strong>{{ $summary['label'] }}</strong>
                         @if (! empty($summary['inspected_on']))
@@ -318,7 +334,6 @@
 
     <h2>Exigencias</h2>
     @php
-        $pdfRounds = $roundSummaries ?? [];
         $pdfRoundCount = max(1, count($pdfRounds));
         $pdfRoundWidth = (int) max(8, min(14, floor(40 / $pdfRoundCount)));
         $pdfItemWidth = max(28, 78 - ($pdfRoundWidth * $pdfRoundCount));
