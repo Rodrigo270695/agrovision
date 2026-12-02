@@ -184,6 +184,29 @@ class UnitChecklist extends Model
         return in_array($this->first_result, ['approved', 'rejected'], true);
     }
 
+    /**
+     * Sin resultado de 1ra inspección (chip gris «Pendiente» en el listado).
+     *
+     * @param  \Illuminate\Database\Eloquent\Builder<UnitChecklist>  $query
+     * @return \Illuminate\Database\Eloquent\Builder<UnitChecklist>
+     */
+    public function scopeWithoutFirstInspectionDecision($query)
+    {
+        return $query->where(function ($builder) {
+            $builder->whereNull('first_result')
+                ->orWhereNotIn('first_result', ['approved', 'rejected']);
+        });
+    }
+
+    /**
+     * @param  \Illuminate\Database\Eloquent\Builder<UnitChecklist>  $query
+     * @return \Illuminate\Database\Eloquent\Builder<UnitChecklist>
+     */
+    public function scopePendingListing($query)
+    {
+        return $query->where('status', 'draft')->withoutFirstInspectionDecision();
+    }
+
     public function canSendToCoordinator(): bool
     {
         return $this->hasFirstInspectionDecision()

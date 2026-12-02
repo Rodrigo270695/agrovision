@@ -132,7 +132,7 @@ class ChecklistController extends Controller
             $query->where('created_by', $inspectorId);
         }
 
-        $this->applyInspectionDateRange($query, $dateFrom, $dateTo, $status);
+        $this->applyInspectionDateRange($query, $dateFrom, $dateTo);
 
         if ($sort === 'first_inspected_on') {
             $directionSql = $direction === 'asc' ? 'asc' : 'desc';
@@ -284,10 +284,7 @@ class ChecklistController extends Controller
             'stats' => [
                 'total' => (clone $statsQuery)->count(),
                 'draft' => (clone $statsQuery)->where('status', 'draft')->count(),
-                'pending' => (clone $statsQuery)
-                    ->where('status', 'draft')
-                    ->whereNull('first_inspected_on')
-                    ->count(),
+                'pending' => (clone $statsQuery)->pendingListing()->count(),
                 'completed' => (clone $statsQuery)->where('status', 'completed')->count(),
                 'page' => $checklists->currentPage().'/'.max($checklists->lastPage(), 1),
                 'on_screen' => $checklists->count(),
@@ -356,7 +353,7 @@ class ChecklistController extends Controller
                 $query->where('created_by', $inspectorId);
             }
 
-            $this->applyInspectionDateRange($query, $dateFrom, $dateTo, $status);
+            $this->applyInspectionDateRange($query, $dateFrom, $dateTo);
 
             $count = (clone $query)->count();
 
@@ -2148,7 +2145,7 @@ class ChecklistController extends Controller
     private function applyChecklistStatusFilter(mixed $query, ?string $status): void
     {
         if ($status === 'pending') {
-            $query->where('status', 'draft')->whereNull('first_inspected_on');
+            $query->pendingListing();
 
             return;
         }
@@ -2158,16 +2155,14 @@ class ChecklistController extends Controller
         }
     }
 
-    private function applyInspectionDateRange(mixed $query, ?string $from, ?string $to, ?string $status = null): void
+    private function applyInspectionDateRange(mixed $query, ?string $from, ?string $to): void
     {
-        $column = $status === 'pending' ? 'created_at' : 'first_inspected_on';
-
         if ($from) {
-            $query->whereDate($column, '>=', $from);
+            $query->whereDate('first_inspected_on', '>=', $from);
         }
 
         if ($to) {
-            $query->whereDate($column, '<=', $to);
+            $query->whereDate('first_inspected_on', '<=', $to);
         }
     }
 
