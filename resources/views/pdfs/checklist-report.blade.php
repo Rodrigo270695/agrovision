@@ -460,6 +460,62 @@
         @endif
     @endif
 
+    <h2>Recepción del coordinador (paquete)</h2>
+    @if (! empty($batchReception))
+        <table class="meta">
+            <tr>
+                <td>
+                    <span class="label">Coordinador</span>
+                    {{ $batchReception['coordinator_name'] ?: '—' }}
+                </td>
+                <td>
+                    <span class="label">Fecha del paquete</span>
+                    {{ $batchReception['inspected_on'] ?: '—' }}
+                </td>
+                <td>
+                    <span class="label">Enviado al coordinador</span>
+                    {{ $batchReception['sent_at'] ?: '—' }}
+                </td>
+                <td>
+                    <span class="label">Estado</span>
+                    @if ($batchReception['is_signed'])
+                        Firmado
+                    @elseif (($batchReception['status'] ?? '') === 'sent')
+                        Pendiente de firma
+                    @else
+                        En preparación
+                    @endif
+                </td>
+            </tr>
+        </table>
+        @if ($batchReception['is_signed'])
+            <div style="margin-top: 6px;">
+                <div class="muted" style="margin-bottom: 3px;">
+                    Firma del coordinador
+                    @if (! empty($batchReception['signer_name']))
+                        · {{ $batchReception['signer_name'] }}
+                    @endif
+                    @if (! empty($batchReception['signed_at']))
+                        · {{ $batchReception['signed_at'] }}
+                    @endif
+                </div>
+                @if (! empty($batchReception['signature_src']))
+                    <img class="sig-img" src="{{ $batchReception['signature_src'] }}" alt="Firma coordinador">
+                @else
+                    <div class="sig-empty">Firma registrada sin imagen</div>
+                @endif
+            </div>
+        @else
+            <p class="muted" style="margin-top: 6px;">
+                El coordinador aún no firma el paquete del día. La firma masiva del paquete aplica a todas las inspecciones incluidas.
+            </p>
+        @endif
+    @else
+        <p class="muted">
+            Esta inspección no está en un paquete enviado al coordinador (flujo «Enviar paquete»).
+        </p>
+    @endif
+
     <h2>Firmas / responsables</h2>
     <table class="sig-grid">
         @foreach ($signatures->chunk(2) as $chunk)

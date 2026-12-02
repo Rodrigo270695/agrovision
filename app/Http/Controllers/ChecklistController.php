@@ -1275,7 +1275,7 @@ class ChecklistController extends Controller
             'observationRemediations.events:id,observation_remediation_id,event,payload',
             'signatures',
             'photos',
-            'inspectionBatch',
+            'inspectionBatch.coordinator:id,name',
             'creator:id,name',
         ]);
 
@@ -1439,20 +1439,27 @@ class ChecklistController extends Controller
             ? $toDataUri(Storage::disk('public')->path($checklist->coordinator_signature_path))
             : null;
 
-        if ($checklist->inspectionBatch?->isSigned()) {
+        $batchReception = null;
+        if ($checklist->inspectionBatch) {
             $batch = $checklist->inspectionBatch;
-            $batchImage = $batch->signature_path
+            $batchImage = $batch->isSigned() && $batch->signature_path
                 ? $toDataUri(Storage::disk('public')->path($batch->signature_path))
                 : null;
 
-            $signatures->push([
-                'label' => 'Firma del coordinador',
+            $batchReception = [
+                'coordinator_name' => $batch->coordinator?->name,
+                'inspected_on' => $batch->inspected_on?->format('d/m/Y'),
+                'sent_at' => $batch->sent_at
+                    ?->timezone(config('app.timezone'))
+                    ->format('d/m/Y H:i'),
+                'status' => $batch->status,
+                'is_signed' => $batch->isSigned(),
                 'signer_name' => $batch->signer_name,
-                'image_src' => $batchImage,
                 'signed_at' => $batch->signed_at
                     ?->timezone(config('app.timezone'))
                     ->format('d/m/Y H:i'),
-            ]);
+                'signature_src' => $batchImage,
+            ];
         }
 
         $type = strtoupper((string) ($checklist->template->type ?? 'INS'));
@@ -1467,6 +1474,7 @@ class ChecklistController extends Controller
             'logoSrc' => PdfLogo::dataUri(),
             'paretoChart' => $paretoChart,
             'coordinatorSignatureSrc' => $coordinatorSignatureSrc,
+            'batchReception' => $batchReception,
             'roundSummaries' => $roundSummaries,
         ])->setPaper('a4', 'portrait');
 
