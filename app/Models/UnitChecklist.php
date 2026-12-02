@@ -190,6 +190,11 @@ class UnitChecklist extends Model
      * @param  \Illuminate\Database\Eloquent\Builder<UnitChecklist>  $query
      * @return \Illuminate\Database\Eloquent\Builder<UnitChecklist>
      */
+    public function scopeWithFirstInspectionDecision($query)
+    {
+        return $query->whereIn('first_result', ['approved', 'rejected']);
+    }
+
     public function scopeWithoutFirstInspectionDecision($query)
     {
         return $query->where(function ($builder) {
@@ -205,6 +210,17 @@ class UnitChecklist extends Model
     public function scopePendingListing($query)
     {
         return $query->where('status', 'draft')->withoutFirstInspectionDecision();
+    }
+
+    /**
+     * Borrador con 1.ª inspección cerrada (resultado aprobado/rechazado).
+     *
+     * @param  \Illuminate\Database\Eloquent\Builder<UnitChecklist>  $query
+     * @return \Illuminate\Database\Eloquent\Builder<UnitChecklist>
+     */
+    public function scopeDraftWithDecision($query)
+    {
+        return $query->where('status', 'draft')->withFirstInspectionDecision();
     }
 
     public function canSendToCoordinator(): bool

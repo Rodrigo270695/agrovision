@@ -232,6 +232,85 @@ final class ObservationRemediationSupport
     }
 
     /**
+     * Fecha y hora de cada ronda (1ra, 2da, 3ra…) para informes PDF / consolidados.
+     *
+     * @return array<int, array{on: Carbon|null, time: string|null}>
+     */
+    public static function roundInspectionDates(UnitChecklist $checklist): array
+    {
+        $timezone = config('app.timezone');
+        $dates = [];
+
+        if ($checklist->first_inspected_on) {
+            $dates[1] = [
+                'on' => $checklist->first_inspected_on->copy(),
+                'time' => filled($checklist->first_inspected_time)
+                    ? (string) $checklist->first_inspected_time
+                    : null,
+            ];
+        }
+
+        if ($checklist->second_inspected_on) {
+            $dates[2] = [
+                'on' => $checklist->second_inspected_on->copy(),
+                'time' => filled($checklist->second_inspected_time)
+                    ? (string) $checklist->second_inspected_time
+                    : null,
+            ];
+        }
+
+        $remediations = $checklist->relationLoaded('observationRemediations')
+            ? $checklist->observationRemediations
+            : collect();
+
+        foreach ($remediations->sortBy('id') as $remediation) {
+            $events = $remediation->relationLoaded('events')
+                ? $remediation->events
+                : collect();
+
+            foreach ($events->sortBy('id') as $event) {
+                if ($event->event !== 'verified') {
+                    continue;
+                }
+
+                $payload = is_array($event->payload) ? $event->payload : [];
+                $round = (int) ($payload['round'] ?? 0);
+                if ($round < 2) {
+                    continue;
+                }
+
+                $at = null;
+                if (! empty($payload['recorded_at'])) {
+                    try {
+                        $at = Carbon::parse($payload['recorded_at'])->timezone($timezone);
+                    } catch (\Throwable) {
+                        $at = null;
+                    }
+                }
+
+                if ($at === null && $remediation->verified_at) {
+                    $at = $remediation->verified_at->copy()->timezone($timezone);
+                }
+
+                if ($at === null) {
+                    $at = $event->created_at?->copy()->timezone($timezone);
+                }
+
+                if ($at === null) {
+                    continue;
+                }
+
+                $dates[$round] = [
+                    'on' => Carbon::parse($at->toDateString(), $timezone),
+                    'time' => $at->format('H:i:s'),
+                ];
+            }
+        }
+
+        return $dates;
+    }
+
+    /**
      * Checklist completo de cada ronda. La última usa el valor actual.
      * Las anteriores vuelven a NO los ítems que se subsanaron después.
      *

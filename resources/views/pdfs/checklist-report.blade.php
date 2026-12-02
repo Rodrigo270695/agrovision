@@ -283,15 +283,35 @@
             </td>
         </tr>
         <tr>
+            <td>
+                <span class="label">Fecha 1ra inspección</span>
+                {{ $fmtDate($checklist->first_inspected_on, $checklist->first_inspected_time) }}
+            </td>
+            <td>
+                <span class="label">Fecha 2da inspección</span>
+                {{ $fmtDate($checklist->second_inspected_on, $checklist->second_inspected_time) }}
+            </td>
+            <td colspan="2">
+                <span class="label">Inspector</span>
+                {{ $checklist->creator?->name ?: '—' }}
+            </td>
+        </tr>
+        <tr>
             <td colspan="4">
-                <span class="label">Inspecciones</span>
-                @foreach ($roundSummaries ?? [] as $summary)
+                <span class="label">Inspecciones / rondas</span>
+                @forelse ($roundSummaries ?? [] as $summary)
                     <span style="display:inline-block; margin: 2px 10px 2px 0;">
-                        <strong>{{ $summary['label'] }}:</strong>
+                        <strong>{{ $summary['label'] }}</strong>
+                        @if (! empty($summary['inspected_on']))
+                            <span class="muted">· {{ $fmtDate($summary['inspected_on'], $summary['inspected_time'] ?? null) }}</span>
+                        @endif
+                        :
                         {{ $result($summary['grade']) }}
                         ({{ number_format($summary['percent'], 2) }}%)
                     </span>
-                @endforeach
+                @empty
+                    <span class="muted">—</span>
+                @endforelse
             </td>
         </tr>
     </table>
@@ -308,7 +328,14 @@
             <tr>
                 <th style="width: {{ $pdfItemWidth }}%;">Ítem</th>
                 @forelse ($pdfRounds as $summary)
-                    <th style="width: {{ $pdfRoundWidth }}%;">{{ $summary['label'] }}</th>
+                    <th style="width: {{ $pdfRoundWidth }}%;">
+                        {{ $summary['label'] }}
+                        @if (! empty($summary['inspected_on']))
+                            <div style="font-weight: normal; text-transform: none; font-size: 7px; color: #dbe4ef; margin-top: 2px; line-height: 1.2;">
+                                {{ $fmtDate($summary['inspected_on'], $summary['inspected_time'] ?? null) }}
+                            </div>
+                        @endif
+                    </th>
                 @empty
                     <th style="width: 12%;">Inspección</th>
                 @endforelse

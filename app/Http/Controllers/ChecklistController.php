@@ -283,7 +283,7 @@ class ChecklistController extends Controller
             })->values(),
             'stats' => [
                 'total' => (clone $statsQuery)->count(),
-                'draft' => (clone $statsQuery)->where('status', 'draft')->count(),
+                'draft' => (clone $statsQuery)->draftWithDecision()->count(),
                 'pending' => (clone $statsQuery)->pendingListing()->count(),
                 'completed' => (clone $statsQuery)->where('status', 'completed')->count(),
                 'page' => $checklists->currentPage().'/'.max($checklists->lastPage(), 1),
@@ -1272,6 +1272,7 @@ class ChecklistController extends Controller
             'signatures',
             'photos',
             'inspectionBatch',
+            'creator:id,name',
         ]);
 
         $scored = 0.0;
@@ -1378,6 +1379,7 @@ class ChecklistController extends Controller
         }
 
         $history = ObservationRemediationSupport::roundHistory($checklist);
+        $roundDates = ObservationRemediationSupport::roundInspectionDates($checklist);
         $valuesByItem = [];
         foreach ($history as $round) {
             foreach ($round['items'] as $item) {
@@ -1414,11 +1416,16 @@ class ChecklistController extends Controller
             }
 
             $roundPercent = $roundCatalog > 0 ? round(($roundScored / $roundCatalog) * 100, 2) : 0.0;
+            $roundNumber = (int) $round['number'];
+            $dateMeta = $roundDates[$roundNumber] ?? null;
+
             $roundSummaries[] = [
-                'number' => $round['number'],
-                'label' => self::roundColumnLabel((int) $round['number']),
+                'number' => $roundNumber,
+                'label' => self::roundColumnLabel($roundNumber),
                 'percent' => $roundPercent,
                 'grade' => ParetoPassThreshold::grade($roundPercent, $roundHasNo),
+                'inspected_on' => $dateMeta['on'] ?? null,
+                'inspected_time' => $dateMeta['time'] ?? null,
             ];
         }
 
@@ -2146,6 +2153,12 @@ class ChecklistController extends Controller
     {
         if ($status === 'pending') {
             $query->pendingListing();
+
+            return;
+        }
+
+        if ($status === 'draft') {
+            $query->draftWithDecision();
 
             return;
         }
