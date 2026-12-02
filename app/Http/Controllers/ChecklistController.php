@@ -378,6 +378,10 @@ class ChecklistController extends Controller
 
             $filename = 'inspecciones-'.$templateType;
 
+            if ($status) {
+                $filename .= '-'.$status;
+            }
+
             if ($dateFrom || $dateTo) {
                 $filename .= '-'.($dateFrom ?: 'inicio').'_a_'.($dateTo ?: now()->toDateString());
             } else {

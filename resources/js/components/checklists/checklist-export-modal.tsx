@@ -14,6 +14,15 @@ type Props = {
     onClose: () => void;
 };
 
+const STATUS_LABELS: Record<
+    NonNullable<ChecklistsFilters['status']>,
+    string
+> = {
+    pending: 'Pendiente',
+    draft: 'Borrador',
+    completed: 'Completado',
+};
+
 function exportHref(filters: ChecklistsFilters, templateType: string): string {
     const params = new URLSearchParams();
     params.set('template_type', templateType);
@@ -64,6 +73,9 @@ export function ChecklistExportModal({
 
     const selected = templates.find((item) => item.type === templateType);
     const overLimit = matchingTotal > exportMax;
+    const statusLabel = filters.status
+        ? STATUS_LABELS[filters.status]
+        : 'Todos los estados';
 
     return (
         <AppModal
@@ -135,8 +147,14 @@ export function ChecklistExportModal({
                         );
                     })}
                     <p className="text-xs text-muted-foreground">
-                        Respeta la búsqueda, el estado, el inspector y las
-                        fechas que ya tienes en el listado.
+                        Respeta la búsqueda, el inspector y las fechas del
+                        listado.
+                        <span className="mt-1 block">
+                            Estado:{' '}
+                            <strong className="text-brand-800">
+                                {statusLabel}
+                            </strong>
+                        </span>
                     </p>
                     {overLimit ? (
                         <div

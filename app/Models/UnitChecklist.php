@@ -184,6 +184,20 @@ class UnitChecklist extends Model
         return in_array($this->first_result, ['approved', 'rejected'], true);
     }
 
+    /** Etiqueta del listado: Pendiente / Borrador / Completado. */
+    public function listingStatusLabel(): string
+    {
+        if ($this->status === 'completed') {
+            return 'Completado';
+        }
+
+        if ($this->hasFirstInspectionDecision()) {
+            return 'Borrador';
+        }
+
+        return 'Pendiente';
+    }
+
     /**
      * Sin resultado de 1ra inspección (chip gris «Pendiente» en el listado).
      *

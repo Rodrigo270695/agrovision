@@ -318,7 +318,7 @@ export function ChecklistsPage() {
                     open={exportOpen}
                     templates={templates ?? []}
                     filters={filters}
-                    matchingTotal={stats?.total ?? 0}
+                    matchingTotal={checklists.total ?? 0}
                     exportMax={export_max_inspections}
                     onClose={() => setExportOpen(false)}
                 />

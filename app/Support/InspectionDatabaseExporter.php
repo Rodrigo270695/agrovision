@@ -38,6 +38,7 @@ final class InspectionDatabaseExporter
         ['header' => 'CONDUCTOR', 'type' => 'conductor'],
         ['header' => 'FECHA DE INGRESO', 'type' => 'entry_date'],
         ['header' => 'ESTADO UNIDAD', 'type' => 'status'],
+        ['header' => "ESTADO INSPECCIÓN", 'type' => 'checklist_status'],
         ['header' => 'FECHA DE INSPECCION', 'type' => 'inspected_on'],
         ['header' => 'DÍAS DESDE INSPECCIÓN', 'type' => 'days_since_inspection'],
         ['header' => 'SEDE', 'type' => 'sede'],
@@ -478,6 +479,7 @@ final class InspectionDatabaseExporter
             'conductor' => $checklist->driver_name ?: $unit?->driver_name,
             'entry_date' => $unit?->service_date,
             'status' => ($unit?->status ?? '') === 'active' ? 'Activo' : 'Inactivo',
+            'checklist_status' => $checklist->listingStatusLabel(),
             'inspected_on' => $pass === 'second' ? $checklist->second_inspected_on : $checklist->first_inspected_on,
             'days_since_inspection' => $this->daysSince(
                 $pass === 'second'
