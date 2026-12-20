@@ -3,13 +3,14 @@ import {
     Award,
     ChevronDown,
     FileDown,
+    FileSpreadsheet,
     History,
-    Search,
     Trash2,
     Upload,
     Users,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
+import { DataToolbar } from '@/components/data-page/data-toolbar';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
@@ -100,6 +101,22 @@ function initials(name: string): string {
     return ((parts[0]?.[0] ?? '') + (parts[1]?.[0] ?? '')).toUpperCase() || '•';
 }
 
+function historyExportUrl(q: string, lote: number | null): string {
+    const params = new URLSearchParams();
+
+    if (q.trim() !== '') {
+        params.set('q', q.trim());
+    }
+
+    if (lote) {
+        params.set('lote', String(lote));
+    }
+
+    const query = params.toString();
+
+    return `/plataforma/certificados/participantes/historial/excel${query ? `?${query}` : ''}`;
+}
+
 export default function CentralParticipants({
     trainings,
     selected,
@@ -112,7 +129,6 @@ export default function CentralParticipants({
     const [dnis, setDnis] = useState('');
     const [file, setFile] = useState<File | null>(null);
     const [importOpen, setImportOpen] = useState(participants.length === 0);
-    const [search, setSearch] = useState(filters.q ?? '');
 
     const current = trainings.find((training) => training.id === selected) ?? null;
     const currentIndex = Math.max(
@@ -150,14 +166,6 @@ export default function CentralParticipants({
         },
         [filters.lote, filters.q, filters.tab, selected],
     );
-
-    useEffect(() => {
-        setSearch(filters.q ?? '');
-    }, [filters.q]);
-
-    const submitSearch = () => {
-        navigate({ q: search.trim() });
-    };
 
     const selectTraining = (id: number) => {
         navigate({ capacitacion: id, tab: 'lote' });
@@ -305,38 +313,30 @@ export default function CentralParticipants({
                     </aside>
 
                     <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[#d8e3ef] bg-white shadow-sm">
-                        <div className="shrink-0 flex flex-wrap items-center gap-2 border-b border-[#e6eef6] px-4 py-3">
-                            <TabButton
-                                active={filters.tab === 'lote'}
-                                onClick={() => navigate({ tab: 'lote' })}
-                                icon={Users}
-                            >
-                                Lote actual
-                            </TabButton>
-                            <TabButton
-                                active={filters.tab === 'historial'}
-                                onClick={() => navigate({ tab: 'historial' })}
-                                icon={History}
-                            >
-                                Historial emitidos
-                            </TabButton>
-                            <div className="ms-auto flex min-w-[220px] flex-1 items-center gap-2 sm:max-w-md">
-                                <Search className="size-4 shrink-0 text-muted-foreground" />
-                                <Input
-                                    value={search}
-                                    onChange={(event) => setSearch(event.target.value)}
-                                    onKeyDown={(event) => {
-                                        if (event.key === 'Enter') {
-                                            submitSearch();
-                                        }
-                                    }}
-                                    placeholder="Buscar nombre, DNI, curso o código…"
-                                    className="border-[#d8e3ef]"
-                                />
-                                <Button type="button" variant="outline" size="sm" onClick={submitSearch}>
-                                    Buscar
-                                </Button>
+                        <div className="shrink-0 flex flex-col gap-3 border-b border-[#e6eef6] px-4 py-3 lg:flex-row lg:items-center">
+                            <div className="flex flex-wrap gap-2">
+                                <TabButton
+                                    active={filters.tab === 'lote'}
+                                    onClick={() => navigate({ tab: 'lote' })}
+                                    icon={Users}
+                                >
+                                    Lote actual
+                                </TabButton>
+                                <TabButton
+                                    active={filters.tab === 'historial'}
+                                    onClick={() => navigate({ tab: 'historial' })}
+                                    icon={History}
+                                >
+                                    Historial emitidos
+                                </TabButton>
                             </div>
+                            <DataToolbar
+                                search={filters.q ?? ''}
+                                onSearchChange={(q) => navigate({ q })}
+                                placeholder="Buscar nombre, DNI, curso o código…"
+                                className="min-w-0 flex-1 lg:justify-end"
+                                searchWrapperClassName="w-full sm:max-w-none lg:max-w-xl"
+                            />
                         </div>
 
                         {filters.tab === 'historial' ? (
@@ -344,6 +344,8 @@ export default function CentralParticipants({
                                 history={history}
                                 trainings={trainings}
                                 filterLote={filters.lote}
+                                searchQuery={filters.q ?? ''}
+                                exportHref={historyExportUrl(filters.q ?? '', filters.lote)}
                                 onFilterLote={(id) =>
                                     navigate({ tab: 'historial', lote: id })
                                 }
@@ -620,11 +622,15 @@ function HistoryPanel({
     history,
     trainings,
     filterLote,
+    searchQuery,
+    exportHref,
     onFilterLote,
 }: {
     history: HistoryPage;
     trainings: Training[];
     filterLote: number | null;
+    searchQuery: string;
+    exportHref: string;
     onFilterLote: (id: number | null) => void;
 }) {
     return (
@@ -651,7 +657,19 @@ function HistoryPanel({
                 </select>
                 <span className="text-xs text-muted-foreground">
                     {history.total} certificado{history.total === 1 ? '' : 's'}
+                    {searchQuery.trim() !== '' ? ' (filtrados)' : ''}
                 </span>
+                <Button
+                    asChild
+                    variant="outline"
+                    size="sm"
+                    className="ms-auto border-[#d8e3ef] bg-white"
+                >
+                    <a href={exportHref} download>
+                        <FileSpreadsheet className="size-4" />
+                        Excel
+                    </a>
+                </Button>
             </div>
 
             <div className="min-h-0 flex-1 overflow-auto">

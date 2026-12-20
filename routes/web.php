@@ -42,6 +42,7 @@ Route::middleware(['auth', EnsureCentralDomain::class])->prefix('plataforma')->g
     Route::post('empresas/{tenant}/reportes/correo', [CompanyReportController::class, 'mail'])->name('central.tenants.reports.mail');
 
     Route::get('certificados/participantes', [CentralCertificateController::class, 'participants'])->name('central.certificates.participants');
+    Route::get('certificados/participantes/historial/excel', [CentralCertificateController::class, 'exportParticipantsHistory'])->name('central.certificates.participants.history.excel');
     Route::post('certificados/capacitaciones', [CentralCertificateController::class, 'storeTraining'])->name('central.certificates.trainings.store');
     Route::delete('certificados/capacitaciones/{training}', [CentralCertificateController::class, 'destroyTraining'])->name('central.certificates.trainings.destroy');
     Route::post('certificados/capacitaciones/{training}/participantes', [CentralCertificateController::class, 'importParticipants'])->name('central.certificates.participants.import');

@@ -20,8 +20,12 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Inertia\Response;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 use ZipArchive;
 
 class CentralCertificateController extends Controller
@@ -77,29 +81,7 @@ class CentralCertificateController extends Controller
                 ->all();
         }
 
-        $historyQuery = CentralCertificate::query()
-            ->with([
-                'template:id,name,course_title,training_id',
-                'participant:id,training_id,full_name,dni',
-                'participant.training:id,name',
-            ])
-            ->when($historyTrainingId, function ($query, int $trainingId) {
-                $query->whereHas('participant', fn ($inner) => $inner->where('training_id', $trainingId));
-            })
-            ->when($search !== '', function ($query) use ($search) {
-                $like = '%'.$search.'%';
-                $digits = preg_replace('/\D+/', '', $search) ?: $search;
-                $query->where(function ($builder) use ($like, $digits) {
-                    $builder
-                        ->where('participant_name', 'ilike', $like)
-                        ->orWhere('participant_dni', 'ilike', '%'.$digits.'%')
-                        ->orWhere('course_title', 'ilike', $like)
-                        ->orWhere('code', 'ilike', $like)
-                        ->orWhereHas('participant.training', fn ($inner) => $inner->where('name', 'ilike', $like));
-                });
-            })
-            ->orderByDesc('issued_on')
-            ->orderByDesc('id');
+        $historyQuery = $this->historyCertificatesQuery($search, $historyTrainingId);
 
         $history = $historyQuery
             ->paginate(20)
@@ -138,6 +120,94 @@ class CentralCertificateController extends Controller
                 'lote' => $historyTrainingId,
             ],
         ]);
+    }
+
+    public function exportParticipantsHistory(Request $request): StreamedResponse
+    {
+        $search = trim($request->string('q')->toString());
+        $historyTrainingId = $request->integer('lote') ?: null;
+
+        $certificates = $this->historyCertificatesQuery($search, $historyTrainingId)
+            ->limit(15_000)
+            ->get();
+
+        $sheet = new Spreadsheet;
+        $grid = $sheet->getActiveSheet();
+        $grid->setTitle('Historial');
+
+        $headers = [
+            'Participante',
+            'DNI',
+            'Capacitación',
+            'Curso',
+            'Código',
+            'Plantilla',
+            'Emitido',
+            'Vence',
+            'Validar',
+        ];
+
+        foreach ($headers as $index => $header) {
+            $grid->setCellValue([$index + 1, 1], $header);
+        }
+
+        $base = $request->getSchemeAndHttpHost();
+        $row = 2;
+
+        foreach ($certificates as $certificate) {
+            $grid->setCellValue([1, $row], $certificate->participant_name);
+            $grid->setCellValueExplicit([2, $row], $certificate->participant_dni, DataType::TYPE_STRING);
+            $grid->setCellValue([3, $row], $certificate->participant?->training?->name);
+            $grid->setCellValue([4, $row], $certificate->course_title);
+            $grid->setCellValue([5, $row], $certificate->code);
+            $grid->setCellValue([6, $row], $certificate->template?->name);
+            $grid->setCellValue([7, $row], $certificate->issued_on?->format('d/m/Y'));
+            $grid->setCellValue([8, $row], $certificate->expires_on?->format('d/m/Y'));
+            $grid->setCellValue([9, $row], $base.'/validar-certificado/'.$certificate->token);
+            $row++;
+        }
+
+        foreach (range(1, count($headers)) as $column) {
+            $grid->getColumnDimensionByColumn($column)->setAutoSize(true);
+        }
+
+        $filename = 'certificados-historial-'.now()->timezone(config('app.timezone'))->format('Y-m-d').'.xlsx';
+
+        return response()->streamDownload(function () use ($sheet): void {
+            (new Xlsx($sheet))->save('php://output');
+        }, $filename, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        ]);
+    }
+
+    /**
+     * @return \Illuminate\Database\Eloquent\Builder<CentralCertificate>
+     */
+    private function historyCertificatesQuery(string $search, ?int $historyTrainingId)
+    {
+        return CentralCertificate::query()
+            ->with([
+                'template:id,name,course_title,training_id',
+                'participant:id,training_id,full_name,dni',
+                'participant.training:id,name',
+            ])
+            ->when($historyTrainingId, function ($query, int $trainingId) {
+                $query->whereHas('participant', fn ($inner) => $inner->where('training_id', $trainingId));
+            })
+            ->when($search !== '', function ($query) use ($search) {
+                $like = '%'.$search.'%';
+                $digits = preg_replace('/\D+/', '', $search) ?: $search;
+                $query->where(function ($builder) use ($like, $digits) {
+                    $builder
+                        ->where('participant_name', 'ilike', $like)
+                        ->orWhere('participant_dni', 'ilike', '%'.$digits.'%')
+                        ->orWhere('course_title', 'ilike', $like)
+                        ->orWhere('code', 'ilike', $like)
+                        ->orWhereHas('participant.training', fn ($inner) => $inner->where('name', 'ilike', $like));
+                });
+            })
+            ->orderByDesc('issued_on')
+            ->orderByDesc('id');
     }
 
     public function storeTraining(Request $request): RedirectResponse
