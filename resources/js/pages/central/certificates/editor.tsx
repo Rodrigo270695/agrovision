@@ -1,5 +1,5 @@
 import { Head, Link, router } from '@inertiajs/react';
-import { ChevronDown, Download, Eye, Save } from 'lucide-react';
+import { ChevronDown, Download, Eye, History, Save } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { AppModal } from '@/components/shared/app-modal';
@@ -51,7 +51,12 @@ type FontOption = { id: string; label: string; family: string; url?: string | nu
 
 type Training = { id: number; name: string };
 
-type Person = { id: number; full_name: string; dni: string };
+type Person = {
+    id: number;
+    full_name: string;
+    dni: string;
+    issued: { code: string; issued_on: string | null; token: string } | null;
+};
 
 type TemplatePayload = {
     id: number | null;
@@ -371,12 +376,41 @@ export default function CentralCertificateEditor({ template, trainings, particip
                                 </a>
                             </Button>
                         )}
+                        {template.training_id ? (
+                            <Button variant="outline" asChild>
+                                <Link
+                                    href={`/plataforma/certificados/participantes?tab=historial&lote=${template.training_id}`}
+                                >
+                                    <History className="size-4" />
+                                    Historial emitidos
+                                </Link>
+                            </Button>
+                        ) : null}
                         <Button type="button" onClick={save} disabled={saving}>
                             <Save className="size-4" />
                             {saving ? 'Guardando…' : 'Guardar'}
                         </Button>
                     </div>
                 </div>
+                {template.id ? (
+                    <p className="text-sm leading-relaxed text-muted-foreground">
+                        Cada vez que uses <strong className="font-medium text-brand-700">Vista previa</strong> o{' '}
+                        <strong className="font-medium text-brand-700">Descargar ZIP</strong>, el sistema registra el
+                        certificado en el historial (queda guardado aunque cambies participantes en el lote). Consulta
+                        todo en{' '}
+                        {template.training_id ? (
+                            <Link
+                                href={`/plataforma/certificados/participantes?tab=historial&lote=${template.training_id}`}
+                                className="font-medium text-[#0f766e] underline-offset-2 hover:underline"
+                            >
+                                Historial emitidos
+                            </Link>
+                        ) : (
+                            'Historial emitidos'
+                        )}{' '}
+                        o en Certificado → Participantes.
+                    </p>
+                ) : null}
 
                 <div className="grid items-start gap-5 xl:grid-cols-[340px_minmax(0,1fr)]">
                     <div className="grid content-start gap-3">
@@ -900,6 +934,7 @@ export default function CentralCertificateEditor({ template, trainings, particip
                         {participants.map((item) => (
                             <option key={item.id} value={item.id}>
                                 {item.full_name} · {item.dni}
+                                {item.issued ? ` · emitido ${item.issued.code}` : ' · sin emitir'}
                             </option>
                         ))}
                     </select>

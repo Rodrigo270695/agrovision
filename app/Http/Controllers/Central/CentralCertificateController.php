@@ -542,11 +542,33 @@ class CentralCertificateController extends Controller
             ];
         }
 
+        $issuedByParticipant = $template->exists
+            ? CentralCertificate::query()
+                ->where('template_id', $template->id)
+                ->get(['participant_id', 'code', 'issued_on', 'token'])
+                ->keyBy('participant_id')
+            : collect();
+
         $participants = $template->training_id
             ? CentralParticipant::query()
                 ->where('training_id', $template->training_id)
                 ->orderBy('full_name')
                 ->get(['id', 'full_name', 'dni'])
+                ->map(function (CentralParticipant $row) use ($issuedByParticipant) {
+                    $issued = $issuedByParticipant->get($row->id);
+
+                    return [
+                        'id' => $row->id,
+                        'full_name' => $row->full_name,
+                        'dni' => $row->dni,
+                        'issued' => $issued ? [
+                            'code' => $issued->code,
+                            'issued_on' => $issued->issued_on?->format('d/m/Y'),
+                            'token' => $issued->token,
+                        ] : null,
+                    ];
+                })
+                ->values()
             : collect();
 
         return [
