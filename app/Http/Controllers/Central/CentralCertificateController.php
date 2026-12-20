@@ -28,31 +28,115 @@ class CentralCertificateController extends Controller
 {
     public function participants(Request $request): Response
     {
+        $tab = $request->string('tab')->toString() === 'historial' ? 'historial' : 'lote';
+        $search = trim($request->string('q')->toString());
+        $historyTrainingId = $request->integer('lote') ?: null;
+
         $trainings = CentralTraining::query()
-            ->withCount('participants')
+            ->withCount(['participants', 'certificates'])
             ->orderByDesc('id')
             ->get()
             ->map(fn (CentralTraining $training) => [
                 'id' => $training->id,
                 'name' => $training->name,
                 'participants_count' => $training->participants_count,
+                'certificates_count' => $training->certificates_count,
             ]);
 
-        $selected = $request->integer('capacitacion') ?: $trainings->first()['id'] ?? null;
+        $selected = $request->integer('capacitacion') ?: ($trainings->first()['id'] ?? null);
         $participants = [];
 
-        if ($selected) {
+        if ($selected && $tab === 'lote') {
             $participants = CentralParticipant::query()
                 ->where('training_id', $selected)
+                ->when($search !== '', function ($query) use ($search) {
+                    $like = '%'.$search.'%';
+                    $query->where(function ($builder) use ($like, $search) {
+                        $builder
+                            ->where('full_name', 'ilike', $like)
+                            ->orWhere('dni', 'ilike', '%'.preg_replace('/\D+/', '', $search).'%');
+                    });
+                })
+                ->with(['certificates' => fn ($q) => $q->with('template:id,name,course_title')->orderByDesc('issued_on')])
                 ->orderBy('full_name')
-                ->get(['id', 'dni', 'full_name', 'names', 'paternal_surname', 'maternal_surname'])
+                ->get()
+                ->map(fn (CentralParticipant $row) => [
+                    'id' => $row->id,
+                    'dni' => $row->dni,
+                    'full_name' => $row->full_name,
+                    'certificates' => $row->certificates->map(fn (CentralCertificate $certificate) => [
+                        'id' => $certificate->id,
+                        'code' => $certificate->code,
+                        'token' => $certificate->token,
+                        'course_title' => $certificate->course_title,
+                        'issued_on' => $certificate->issued_on?->format('d/m/Y'),
+                        'expires_on' => $certificate->expires_on?->format('d/m/Y'),
+                        'template_name' => $certificate->template?->name,
+                    ])->values()->all(),
+                ])
                 ->all();
         }
+
+        $historyQuery = CentralCertificate::query()
+            ->with([
+                'template:id,name,course_title,training_id',
+                'participant:id,training_id,full_name,dni',
+                'participant.training:id,name',
+            ])
+            ->when($historyTrainingId, function ($query, int $trainingId) {
+                $query->whereHas('participant', fn ($inner) => $inner->where('training_id', $trainingId));
+            })
+            ->when($search !== '', function ($query) use ($search) {
+                $like = '%'.$search.'%';
+                $digits = preg_replace('/\D+/', '', $search) ?: $search;
+                $query->where(function ($builder) use ($like, $digits) {
+                    $builder
+                        ->where('participant_name', 'ilike', $like)
+                        ->orWhere('participant_dni', 'ilike', '%'.$digits.'%')
+                        ->orWhere('course_title', 'ilike', $like)
+                        ->orWhere('code', 'ilike', $like)
+                        ->orWhereHas('participant.training', fn ($inner) => $inner->where('name', 'ilike', $like));
+                });
+            })
+            ->orderByDesc('issued_on')
+            ->orderByDesc('id');
+
+        $history = $historyQuery
+            ->paginate(20)
+            ->withQueryString()
+            ->through(fn (CentralCertificate $certificate) => [
+                'id' => $certificate->id,
+                'code' => $certificate->code,
+                'token' => $certificate->token,
+                'participant_name' => $certificate->participant_name,
+                'participant_dni' => $certificate->participant_dni,
+                'course_title' => $certificate->course_title,
+                'issued_on' => $certificate->issued_on?->format('d/m/Y'),
+                'expires_on' => $certificate->expires_on?->format('d/m/Y'),
+                'training_name' => $certificate->participant?->training?->name,
+                'template_name' => $certificate->template?->name,
+            ]);
+
+        $stats = [
+            'trainings' => $trainings->count(),
+            'participants_in_lote' => $selected
+                ? CentralParticipant::query()->where('training_id', $selected)->count()
+                : 0,
+            'certificates_total' => CentralCertificate::query()->count(),
+        ];
 
         return Inertia::render('central/certificates/participants', [
             'trainings' => $trainings,
             'selected' => $selected,
             'participants' => $participants,
+            'history' => $history,
+            'stats' => $stats,
+            'filters' => [
+                'tab' => $tab,
+                'q' => $search,
+                'capacitacion' => $selected,
+                'lote' => $historyTrainingId,
+            ],
         ]);
     }
 
@@ -74,6 +158,13 @@ class CentralCertificateController extends Controller
 
     public function destroyTraining(CentralTraining $training): RedirectResponse
     {
+        if ($training->certificates()->exists()) {
+            return back()->with('toast', [
+                'type' => 'error',
+                'message' => 'No se puede eliminar: ya hay certificados emitidos para esta capacitación. Revisa el historial.',
+            ]);
+        }
+
         $training->delete();
 
         return redirect()
@@ -167,9 +258,16 @@ class CentralCertificateController extends Controller
 
     public function destroyParticipant(CentralParticipant $participant): RedirectResponse
     {
+        if ($participant->certificates()->exists()) {
+            return back()->with('toast', [
+                'type' => 'error',
+                'message' => 'No se puede quitar del lote: ya tiene certificado emitido. Consta en el historial.',
+            ]);
+        }
+
         $participant->delete();
 
-        return back()->with('toast', ['type' => 'success', 'message' => 'Participante eliminado.']);
+        return back()->with('toast', ['type' => 'success', 'message' => 'Participante eliminado del lote actual.']);
     }
 
     public function templates(): Response

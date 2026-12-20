@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 
 class CentralTraining extends Model
 {
@@ -20,5 +21,17 @@ class CentralTraining extends Model
     public function templates(): HasMany
     {
         return $this->hasMany(CentralCertificateTemplate::class, 'training_id');
+    }
+
+    public function certificates(): HasManyThrough
+    {
+        return $this->hasManyThrough(
+            CentralCertificate::class,
+            CentralParticipant::class,
+            'training_id',
+            'participant_id',
+            'id',
+            'id',
+        );
     }
 }
