@@ -10,6 +10,8 @@ use App\Models\UnitChecklistSignature;
 use App\Models\User;
 use App\Services\ParetoChecklistSync;
 use App\Support\ChecklistTemplateResolver;
+use App\Support\ParetoCheckTypes;
+use App\Support\ParetoPassThreshold;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -20,6 +22,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
     protected $signature = 'agrovision:seed-inoperative-inspections
                             {--tenant=agrovisio : ID del tenant en central.tenants}
                             {--inspector-id=3 : Usuario inspector (created_by), ej. Stalin}
+                            {--approve-ids= : Solo cierra 1ra inspección aprobada (IDs separados por coma)}
                             {--dry-run : Solo simula, no crea registros}';
 
     protected $description = 'Crea inspecciones en fechas de inoperativo (Excel) con firma SST de Stalin y firma de conductor reutilizada';
@@ -53,6 +56,14 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
         $inspectorId = (int) $this->option('inspector-id');
         $dryRun = (bool) $this->option('dry-run');
+        $approveIds = array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) $this->option('approve-ids')),
+        )));
+
+        if ($approveIds !== []) {
+            return $this->approveExisting($approveIds, $dryRun);
+        }
 
         if ($inspectorId > 0 && ! User::query()->whereKey($inspectorId)->exists()) {
             $this->error("No existe el usuario inspector id={$inspectorId}.");
@@ -255,7 +266,92 @@ class SeedInoperativePlateInspectionsCommand extends Command
                 'signed_at' => $lima,
             ]);
 
-        return [$plate, $date, 'creada', 'id '.$checklist->id];
+        $percent = $this->approveFirstPass($checklist->fresh(['answers.item']), $lima);
+
+        return [$plate, $date, 'creada', "id {$checklist->id}, aprobada {$percent}%"];
+    }
+
+    /**
+     * @param  list<string>  $ids
+     */
+    private function approveExisting(array $ids, bool $dryRun): int
+    {
+        $rows = [];
+
+        foreach ($ids as $rawId) {
+            $id = (int) $rawId;
+
+            if ($id <= 0) {
+                $rows[] = ['—', '—', 'omitido', "id inválido «{$rawId}»"];
+                continue;
+            }
+
+            $checklist = UnitChecklist::query()->with(['answers.item'])->find($id);
+
+            if ($checklist === null) {
+                $rows[] = ['—', '—', 'no existe', "id {$id}"];
+                continue;
+            }
+
+            $plate = $checklist->plate_number ?? '—';
+            $date = $checklist->first_inspected_on?->format('Y-m-d') ?? '—';
+
+            if ($dryRun) {
+                $snap = ParetoPassThreshold::snapshot($checklist->answers, 'first_value');
+                $rows[] = [$plate, $date, 'aprobaría', "id {$id}, pareto actual {$snap['percent']}%"];
+
+                continue;
+            }
+
+            $lima = $this->limaForChecklist($checklist);
+            $percent = $this->approveFirstPass($checklist, $lima);
+            $rows[] = [$plate, $date, 'aprobada', "id {$id}, {$percent}%"];
+        }
+
+        $this->table(['Placa', 'Fecha', 'Resultado', 'Detalle'], $rows);
+
+        $done = collect($rows)->filter(fn (array $row) => ($row[2] ?? '') === 'aprobada')->count();
+        $this->info("Listo. Aprobadas: {$done} / ".count($ids));
+
+        return self::SUCCESS;
+    }
+
+    private function limaForChecklist(UnitChecklist $checklist): Carbon
+    {
+        $date = $checklist->first_inspected_on?->format('Y-m-d') ?? now('America/Lima')->format('Y-m-d');
+        $time = substr((string) ($checklist->first_inspected_time ?? '09:30:00'), 0, 8);
+
+        return Carbon::parse("{$date} {$time}", 'America/Lima');
+    }
+
+    private function approveFirstPass(UnitChecklist $checklist, Carbon $lima): float
+    {
+        $checklist->loadMissing(['answers.item']);
+
+        foreach ($checklist->answers as $answer) {
+            $item = $answer->item;
+            $observations = $answer->observations;
+
+            if ($item !== null && $item->resolvedCheckType() === ParetoCheckTypes::EXPIRY) {
+                $observations = filled($observations) ? $observations : '31/12/2026';
+            }
+
+            $answer->update([
+                'first_value' => 'yes',
+                'observations' => $observations,
+            ]);
+        }
+
+        $checklist->update([
+            'first_result' => 'approved',
+            'first_finished_at' => $lima,
+            'status' => 'draft',
+        ]);
+
+        $checklist->load(['answers.item']);
+        $snap = ParetoPassThreshold::snapshot($checklist->answers, 'first_value');
+
+        return $snap['percent'];
     }
 
     private function findUnit(string $plate): ?Unit
