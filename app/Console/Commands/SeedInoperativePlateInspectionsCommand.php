@@ -542,7 +542,9 @@ class SeedInoperativePlateInspectionsCommand extends Command
         $attached = 0;
         $batches = [];
 
-        DB::transaction(function () use ($groups, $senderId, &$packages, &$attached, &$batches): void {
+        $reopened = [];
+
+        DB::transaction(function () use ($groups, $senderId, $detachFromSignedBatch, &$packages, &$attached, &$batches, &$reopened): void {
             foreach ($groups as $group) {
                 $batch = InspectionBatch::query()
                     ->where('coordinator_id', $group['coordinator_id'])
@@ -551,10 +553,20 @@ class SeedInoperativePlateInspectionsCommand extends Command
                     ->first();
 
                 if ($batch?->isSigned()) {
-                    continue;
-                }
+                    if (! $detachFromSignedBatch) {
+                        continue;
+                    }
 
-                if ($batch === null) {
+                    $batch->update([
+                        'status' => InspectionBatch::STATUS_SENT,
+                        'sent_by' => $senderId,
+                        'sent_at' => now(),
+                        'signer_name' => null,
+                        'signature_path' => null,
+                        'signed_at' => null,
+                    ]);
+                    $reopened[] = (int) $batch->id;
+                } elseif ($batch === null) {
                     $batch = InspectionBatch::query()->create([
                         'coordinator_id' => $group['coordinator_id'],
                         'inspected_on' => $group['date'],
@@ -588,6 +600,11 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
         $this->table(['Placa', 'Fecha', 'Coordinador', 'Estado', 'Detalle'], $rows);
         $this->info("Paquetes enviados: {$packages}. Inspecciones en paquete: {$attached}.");
+
+        if ($reopened !== []) {
+            $ids = implode(', ', array_unique($reopened));
+            $this->warn("Paquetes reabiertos (firma quitada, vuelven a «Por firmar»): {$ids}. El coordinador debe firmar de nuevo todo ese día.");
+        }
 
         return self::SUCCESS;
     }
