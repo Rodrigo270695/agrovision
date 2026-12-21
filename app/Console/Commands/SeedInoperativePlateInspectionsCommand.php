@@ -27,8 +27,11 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--inspector-id=3 : Usuario inspector (created_by), ej. Stalin}
                             {--approve-ids= : Solo cierra 1ra inspección aprobada (IDs separados por coma)}
                             {--send-package-ids= : Envía inspecciones al paquete del coordinador (por firmar)}
-                            {--send-inoperative-packages : Atajo: envía las 7 inspecciones 1412–1418}
+                            {--send-inoperative-packages : Atajo: envía las 7 inspecciones 1412–1418 (coordinador VILLANUEVA + desengancha paquetes firmados)}
                             {--sent-by=3 : Usuario que consta como quien envió el paquete}
+                            {--fallback-coordinator-id=0 : Asigna coordinador a la unidad si falta}
+                            {--fallback-coordinator-name= : Busca coordinador por nombre (ilike)}
+                            {--detach-from-signed-batch : Saca la inspección de un paquete ya firmado y la reenvía}
                             {--dry-run : Solo simula, no crea registros}';
 
     protected $description = 'Crea inspecciones en fechas de inoperativo (Excel) con firma SST de Stalin y firma de conductor reutilizada';
@@ -84,7 +87,25 @@ class SeedInoperativePlateInspectionsCommand extends Command
         }
 
         if ($sendPackageIds !== []) {
-            return $this->sendPackages($sendPackageIds, (int) $this->option('sent-by'), $dryRun);
+            $fallbackId = (int) $this->option('fallback-coordinator-id');
+            $fallbackName = trim((string) $this->option('fallback-coordinator-name'));
+            $detachSigned = (bool) $this->option('detach-from-signed-batch');
+
+            if ($this->option('send-inoperative-packages')) {
+                $detachSigned = true;
+                if ($fallbackId === 0 && $fallbackName === '') {
+                    $fallbackName = 'VILLANUEVA';
+                }
+            }
+
+            return $this->sendPackages(
+                $sendPackageIds,
+                (int) $this->option('sent-by'),
+                $dryRun,
+                $detachSigned,
+                $fallbackId,
+                $fallbackName,
+            );
         }
 
         if ($inspectorId > 0 && ! User::query()->whereKey($inspectorId)->exists()) {
@@ -404,8 +425,17 @@ class SeedInoperativePlateInspectionsCommand extends Command
     /**
      * @param  list<string>  $ids
      */
-    private function sendPackages(array $ids, int $sentBy, bool $dryRun): int
-    {
+    /**
+     * @param  list<string>  $ids
+     */
+    private function sendPackages(
+        array $ids,
+        int $sentBy,
+        bool $dryRun,
+        bool $detachFromSignedBatch,
+        int $fallbackCoordinatorId,
+        string $fallbackCoordinatorName,
+    ): int {
         if ($sentBy > 0 && ! User::query()->whereKey($sentBy)->exists()) {
             $this->error("No existe el usuario sent-by id={$sentBy}.");
 
@@ -427,7 +457,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
             }
 
             $checklist = UnitChecklist::query()
-                ->with(['unit.coordinatorUser', 'inspectionBatch'])
+                ->with(['unit.coordinatorUser', 'inspectionBatch.coordinator'])
                 ->find($id);
 
             if ($checklist === null) {
@@ -443,15 +473,31 @@ class SeedInoperativePlateInspectionsCommand extends Command
                 continue;
             }
 
+            $detailPrefix = '';
+
             if ($checklist->inspectionBatch?->isSigned()) {
-                $rows[] = [$plate, $date, $checklist->inspectionBatch->coordinator?->name ?? '—', 'ya firmado', "batch #{$checklist->inspection_batch_id}"];
-                continue;
+                if ($detachFromSignedBatch) {
+                    $detailPrefix = 'desenganchado batch #'.$checklist->inspection_batch_id.'; ';
+                    if (! $dryRun) {
+                        $checklist->update(['inspection_batch_id' => null]);
+                        $checklist->unsetRelation('inspectionBatch');
+                    }
+                } else {
+                    $rows[] = [$plate, $date, $checklist->inspectionBatch->coordinator?->name ?? '—', 'ya firmado', "batch #{$checklist->inspection_batch_id}; usa --detach-from-signed-batch"];
+
+                    continue;
+                }
             }
 
-            $coordinatorId = $this->resolveCoordinatorId($checklist);
+            $coordinatorId = $this->ensureCoordinatorForSend(
+                $checklist,
+                $fallbackCoordinatorId,
+                $fallbackCoordinatorName,
+                $dryRun,
+            );
 
             if ($coordinatorId === 0) {
-                $rows[] = [$plate, $date, '—', 'sin coordinador', "id {$id}"];
+                $rows[] = [$plate, $date, '—', 'sin coordinador', "id {$id}; usa --fallback-coordinator-name"];
                 continue;
             }
 
@@ -465,7 +511,12 @@ class SeedInoperativePlateInspectionsCommand extends Command
             $groups[$key]['coordinator_name'] = (string) $coordinatorName;
             $groups[$key]['checklist_ids'][] = $id;
 
-            $rows[] = [$plate, $date, $coordinatorName, $dryRun ? 'enviaría' : 'listo', "id {$id}"];
+            $status = $dryRun ? 'enviaría' : 'listo';
+            if ($detailPrefix !== '' && $dryRun) {
+                $status = 'desengancharía y enviaría';
+            }
+
+            $rows[] = [$plate, $date, $coordinatorName, $status, $detailPrefix."id {$id}"];
         }
 
         if ($groups === []) {
@@ -549,10 +600,61 @@ class SeedInoperativePlateInspectionsCommand extends Command
             return $coordinatorId;
         }
 
+        $inspectedOn = $checklist->first_inspected_on?->toDateString();
+
+        if ($inspectedOn !== null) {
+            $byDate = (int) UnitMovement::query()
+                ->where('unit_id', $checklist->unit_id)
+                ->whereNotNull('coordinator_id')
+                ->whereDate('service_date', '<=', $inspectedOn)
+                ->orderByDesc('service_date')
+                ->value('coordinator_id');
+
+            if ($byDate !== 0) {
+                return $byDate;
+            }
+        }
+
         return (int) UnitMovement::query()
             ->where('unit_id', $checklist->unit_id)
             ->whereNotNull('coordinator_id')
             ->orderByDesc('service_date')
             ->value('coordinator_id');
+    }
+
+    private function ensureCoordinatorForSend(
+        UnitChecklist $checklist,
+        int $fallbackCoordinatorId,
+        string $fallbackCoordinatorName,
+        bool $dryRun,
+    ): int {
+        $coordinatorId = $this->resolveCoordinatorId($checklist);
+
+        if ($coordinatorId !== 0) {
+            return $coordinatorId;
+        }
+
+        if ($fallbackCoordinatorId <= 0 && $fallbackCoordinatorName !== '') {
+            $fallbackCoordinatorId = (int) User::query()
+                ->role('coordinador')
+                ->where('name', 'ilike', '%'.$fallbackCoordinatorName.'%')
+                ->value('id');
+        }
+
+        if ($fallbackCoordinatorId <= 0) {
+            return 0;
+        }
+
+        $unit = $checklist->unit;
+
+        if ($unit !== null && (int) $unit->coordinator_id !== $fallbackCoordinatorId) {
+            if (! $dryRun) {
+                $unit->update(['coordinator_id' => $fallbackCoordinatorId]);
+                $unit->refresh();
+                $checklist->setRelation('unit', $unit);
+            }
+        }
+
+        return $fallbackCoordinatorId;
     }
 }
