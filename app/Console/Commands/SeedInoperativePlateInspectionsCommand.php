@@ -2,13 +2,16 @@
 
 namespace App\Console\Commands;
 
+use App\Models\InspectionBatch;
 use App\Models\Tenant;
 use App\Models\Unit;
+use App\Models\UnitMovement;
 use App\Models\UnitChecklist;
 use App\Models\UnitChecklistAnswer;
 use App\Models\UnitChecklistSignature;
 use App\Models\User;
 use App\Services\ParetoChecklistSync;
+use App\Services\PushNotificationService;
 use App\Support\ChecklistTemplateResolver;
 use App\Support\ParetoCheckTypes;
 use App\Support\ParetoPassThreshold;
@@ -23,6 +26,8 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--tenant=agrovisio : ID del tenant en central.tenants}
                             {--inspector-id=3 : Usuario inspector (created_by), ej. Stalin}
                             {--approve-ids= : Solo cierra 1ra inspección aprobada (IDs separados por coma)}
+                            {--send-package-ids= : Envía inspecciones al paquete del coordinador (por firmar)}
+                            {--sent-by=3 : Usuario que consta como quien envió el paquete}
                             {--dry-run : Solo simula, no crea registros}';
 
     protected $description = 'Crea inspecciones en fechas de inoperativo (Excel) con firma SST de Stalin y firma de conductor reutilizada';
@@ -39,6 +44,9 @@ class SeedInoperativePlateInspectionsCommand extends Command
         ['plate' => 'T5M-359', 'on' => '2026-11-02'],
         ['plate' => 'T5K-099', 'on' => '2026-08-05'],
     ];
+
+    /** Inspecciones creadas en prod (dic 2026) para atajo de paquetes. */
+    private const DEFAULT_PACKAGE_IDS = [1412, 1413, 1414, 1415, 1416, 1417, 1418];
 
     public function handle(): int
     {
@@ -63,6 +71,15 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
         if ($approveIds !== []) {
             return $this->approveExisting($approveIds, $dryRun);
+        }
+
+        $sendPackageIds = array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) $this->option('send-package-ids')),
+        )));
+
+        if ($sendPackageIds !== []) {
+            return $this->sendPackages($sendPackageIds, (int) $this->option('sent-by'), $dryRun);
         }
 
         if ($inspectorId > 0 && ! User::query()->whereKey($inspectorId)->exists()) {
@@ -377,5 +394,160 @@ class SeedInoperativePlateInspectionsCommand extends Command
             ->value('id');
 
         return $row !== null ? (int) $row : null;
+    }
+
+    /**
+     * @param  list<string>  $ids
+     */
+    private function sendPackages(array $ids, int $sentBy, bool $dryRun): int
+    {
+        if ($sentBy > 0 && ! User::query()->whereKey($sentBy)->exists()) {
+            $this->error("No existe el usuario sent-by id={$sentBy}.");
+
+            return self::FAILURE;
+        }
+
+        $senderId = $sentBy > 0 ? $sentBy : null;
+        $rows = [];
+
+        /** @var array<string, array{coordinator_id: int, date: string, coordinator_name: string, checklist_ids: list<int>}> $groups */
+        $groups = [];
+
+        foreach ($ids as $rawId) {
+            $id = (int) $rawId;
+
+            if ($id <= 0) {
+                $rows[] = ['—', '—', '—', 'omitido', "id inválido «{$rawId}»"];
+                continue;
+            }
+
+            $checklist = UnitChecklist::query()
+                ->with(['unit.coordinatorUser', 'inspectionBatch'])
+                ->find($id);
+
+            if ($checklist === null) {
+                $rows[] = ['—', '—', '—', 'no existe', "id {$id}"];
+                continue;
+            }
+
+            $plate = $checklist->plate_number ?? '—';
+            $date = $checklist->first_inspected_on?->format('Y-m-d') ?? '—';
+
+            if (! in_array($checklist->first_result, ['approved', 'rejected'], true)) {
+                $rows[] = [$plate, $date, '—', 'sin cerrar 1ra', "id {$id}"];
+                continue;
+            }
+
+            if ($checklist->inspectionBatch?->isSigned()) {
+                $rows[] = [$plate, $date, $checklist->inspectionBatch->coordinator?->name ?? '—', 'ya firmado', "batch #{$checklist->inspection_batch_id}"];
+                continue;
+            }
+
+            $coordinatorId = $this->resolveCoordinatorId($checklist);
+
+            if ($coordinatorId === 0) {
+                $rows[] = [$plate, $date, '—', 'sin coordinador', "id {$id}"];
+                continue;
+            }
+
+            $coordinatorName = $checklist->unit?->coordinatorUser?->name
+                ?? User::query()->whereKey($coordinatorId)->value('name')
+                ?? "coord #{$coordinatorId}";
+
+            $key = "{$coordinatorId}|{$date}";
+            $groups[$key]['coordinator_id'] = $coordinatorId;
+            $groups[$key]['date'] = $date;
+            $groups[$key]['coordinator_name'] = (string) $coordinatorName;
+            $groups[$key]['checklist_ids'][] = $id;
+
+            $rows[] = [$plate, $date, $coordinatorName, $dryRun ? 'enviaría' : 'listo', "id {$id}"];
+        }
+
+        if ($groups === []) {
+            $this->table(['Placa', 'Fecha', 'Coordinador', 'Estado', 'Detalle'], $rows);
+            $this->warn('Ninguna inspección lista para paquete. Cierra la 1ra (approve-ids) o revisa coordinador.');
+
+            return self::FAILURE;
+        }
+
+        if ($dryRun) {
+            $this->table(['Placa', 'Fecha', 'Coordinador', 'Estado', 'Detalle'], $rows);
+            $this->info('Paquetes que se crearían / actualizarían:');
+
+            foreach ($groups as $group) {
+                $count = count($group['checklist_ids']);
+                $this->line("  · {$group['date']} → {$group['coordinator_name']} ({$count} inspección/es)");
+            }
+
+            return self::SUCCESS;
+        }
+
+        $packages = 0;
+        $attached = 0;
+        $batches = [];
+
+        DB::transaction(function () use ($groups, $senderId, &$packages, &$attached, &$batches): void {
+            foreach ($groups as $group) {
+                $batch = InspectionBatch::query()
+                    ->where('coordinator_id', $group['coordinator_id'])
+                    ->whereDate('inspected_on', $group['date'])
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($batch?->isSigned()) {
+                    continue;
+                }
+
+                if ($batch === null) {
+                    $batch = InspectionBatch::query()->create([
+                        'coordinator_id' => $group['coordinator_id'],
+                        'inspected_on' => $group['date'],
+                        'status' => InspectionBatch::STATUS_SENT,
+                        'sent_by' => $senderId,
+                        'sent_at' => now(),
+                    ]);
+                } else {
+                    $batch->update([
+                        'status' => InspectionBatch::STATUS_SENT,
+                        'sent_by' => $senderId,
+                        'sent_at' => now(),
+                    ]);
+                }
+
+                UnitChecklist::query()
+                    ->whereIn('id', $group['checklist_ids'])
+                    ->update(['inspection_batch_id' => $batch->id]);
+
+                $packages++;
+                $attached += count($group['checklist_ids']);
+                $batches[] = $batch;
+            }
+        });
+
+        $push = app(PushNotificationService::class);
+
+        foreach ($batches as $batch) {
+            $push->notifyInspectionBatch($batch->fresh(['coordinator']));
+        }
+
+        $this->table(['Placa', 'Fecha', 'Coordinador', 'Estado', 'Detalle'], $rows);
+        $this->info("Paquetes enviados: {$packages}. Inspecciones en paquete: {$attached}.");
+
+        return self::SUCCESS;
+    }
+
+    private function resolveCoordinatorId(UnitChecklist $checklist): int
+    {
+        $coordinatorId = (int) ($checklist->unit?->coordinator_id ?? 0);
+
+        if ($coordinatorId !== 0) {
+            return $coordinatorId;
+        }
+
+        return (int) UnitMovement::query()
+            ->where('unit_id', $checklist->unit_id)
+            ->whereNotNull('coordinator_id')
+            ->orderByDesc('service_date')
+            ->value('coordinator_id');
     }
 }
