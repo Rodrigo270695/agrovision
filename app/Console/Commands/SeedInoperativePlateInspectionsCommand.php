@@ -96,7 +96,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
         $this->table(['Placa', 'Fecha', 'Resultado', 'Detalle'], $rows);
 
-        $created = collect($rows)->where('resultado', 'creada')->count();
+        $created = collect($rows)->filter(fn (array $row) => ($row[2] ?? '') === 'creada')->count();
         $this->info("Listo. Creadas: {$created} / ".count(self::JOBS));
 
         return self::SUCCESS;
