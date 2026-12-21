@@ -27,6 +27,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--inspector-id=3 : Usuario inspector (created_by), ej. Stalin}
                             {--approve-ids= : Solo cierra 1ra inspección aprobada (IDs separados por coma)}
                             {--send-package-ids= : Envía inspecciones al paquete del coordinador (por firmar)}
+                            {--send-inoperative-packages : Atajo: envía las 7 inspecciones 1412–1418}
                             {--sent-by=3 : Usuario que consta como quien envió el paquete}
                             {--dry-run : Solo simula, no crea registros}';
 
@@ -77,6 +78,10 @@ class SeedInoperativePlateInspectionsCommand extends Command
             'trim',
             explode(',', (string) $this->option('send-package-ids')),
         )));
+
+        if ($sendPackageIds === [] && $this->option('send-inoperative-packages')) {
+            $sendPackageIds = array_map('strval', self::DEFAULT_PACKAGE_IDS);
+        }
 
         if ($sendPackageIds !== []) {
             return $this->sendPackages($sendPackageIds, (int) $this->option('sent-by'), $dryRun);
