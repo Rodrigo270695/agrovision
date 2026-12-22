@@ -48,6 +48,8 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--sync-inoperative-dates : Alinea first_inspected_on al Excel (misma fecha en listado y PDF)}
                             {--backfill-pass-signatures : Copia firma SST (Stalin) y conductor en 1ra ronda si faltan (placas inoperativo)}
                             {--backfill-coordinator-signatures : Paquete firmado Villanueva (misma firma) en todas las inspecciones inoperativo}
+                            {--set-first-inspected-on= : Fija fecha 1.ª inspección (con --plates; no toca fotos)}
+                            {--from-first-inspected-on= : Solo registros con esta fecha actual (YYYY-MM-DD)}
                             {--dry-run : Solo simula, no crea registros}';
 
     protected $description = 'Crea inspecciones en fechas de inoperativo (Excel) con firma SST de Stalin y firma de conductor reutilizada';
@@ -118,7 +120,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
         ['plate' => 'T5M-111', 'start' => '2026-12-01'],
         ['plate' => 'T5M-105', 'start' => '2026-10-24'],
         ['plate' => 'T5M-105', 'start' => '2026-12-11'],
-        ['plate' => 'T5M-121', 'start' => '2026-10-31'],
+        ['plate' => 'T5M-121', 'start' => '2026-10-24'],
         ['plate' => 'T5M-121', 'start' => '2026-12-11'],
         ['plate' => 'T5M-358', 'start' => '2026-12-01'],
         ['plate' => 'T5M-358', 'start' => '2026-12-11'],
@@ -193,6 +195,18 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
         if ($this->option('backfill-coordinator-signatures')) {
             return $this->backfillCoordinatorBatchSignatures($dryRun, (int) $this->option('sent-by'));
+        }
+
+        $setInspectedOn = trim((string) $this->option('set-first-inspected-on'));
+
+        if ($setInspectedOn !== '') {
+            return $this->setFirstInspectedOnForPlates(
+                $setInspectedOn,
+                trim((string) $this->option('from-first-inspected-on')),
+                $dryRun,
+                (bool) $this->option('reattach-packages'),
+                (int) $this->option('sent-by'),
+            );
         }
 
         $shiftToYear = trim((string) $this->option('shift-inspection-years-to'));
@@ -766,6 +780,117 @@ class SeedInoperativePlateInspectionsCommand extends Command
             true,
             0,
             'VILLANUEVA',
+        );
+    }
+
+    private function setFirstInspectedOnForPlates(
+        string $targetDate,
+        string $onlyFromDate,
+        bool $dryRun,
+        bool $reattachPackages,
+        int $sentBy,
+    ): int {
+        try {
+            $targetDate = Carbon::parse($targetDate)->toDateString();
+        } catch (\Throwable) {
+            $this->error('Fecha inválida en --set-first-inspected-on.');
+
+            return self::FAILURE;
+        }
+
+        $plates = $this->parsePlatesOption();
+
+        if ($plates === null || $plates === []) {
+            $this->error('Indica --plates=, por ejemplo T5M-121');
+
+            return self::FAILURE;
+        }
+
+        $fromDate = '';
+
+        if ($onlyFromDate !== '') {
+            try {
+                $fromDate = Carbon::parse($onlyFromDate)->toDateString();
+            } catch (\Throwable) {
+                $this->error('Fecha inválida en --from-first-inspected-on.');
+
+                return self::FAILURE;
+            }
+        }
+
+        $rows = [];
+        $movedIds = [];
+
+        foreach ($plates as $plate) {
+            $query = UnitChecklist::query()
+                ->whereRaw('upper(trim(plate_number)) = ?', [$plate]);
+
+            if ($fromDate !== '') {
+                $query->whereDate('first_inspected_on', $fromDate);
+            }
+
+            $checklists = $query->orderBy('id')->get();
+
+            if ($checklists->isEmpty()) {
+                $rows[] = [$plate, '—', '—', 'sin coincidencias'];
+                continue;
+            }
+
+            foreach ($checklists as $checklist) {
+                $current = $checklist->first_inspected_on?->format('Y-m-d') ?? '—';
+
+                if ($current === $targetDate) {
+                    $rows[] = [$plate, (string) $checklist->id, $current, 'ya en fecha'];
+
+                    continue;
+                }
+
+                $duplicate = UnitChecklist::query()
+                    ->whereKeyNot($checklist->id)
+                    ->whereDate('first_inspected_on', $targetDate)
+                    ->where(function ($q) use ($checklist, $plate): void {
+                        $q->where('unit_id', $checklist->unit_id)
+                            ->orWhereRaw('upper(trim(plate_number)) = ?', [$plate]);
+                    })
+                    ->value('id');
+
+                if ($duplicate !== null) {
+                    $rows[] = [$plate, (string) $checklist->id, $current, "conflicto id {$duplicate}"];
+
+                    continue;
+                }
+
+                if (! $dryRun) {
+                    $this->moveChecklistDate($checklist, $targetDate);
+                }
+
+                $rows[] = [
+                    $plate,
+                    (string) $checklist->id,
+                    $current,
+                    $dryRun ? "→ {$targetDate}" : "→ {$targetDate} ok",
+                ];
+                $movedIds[] = (string) $checklist->id;
+            }
+        }
+
+        $this->table(['Placa', 'ID', 'Fecha anterior', 'Resultado'], $rows);
+        $this->line('Las fotos (captured_at y sello en imagen) no se modifican.');
+
+        if ($dryRun || ! $reattachPackages || $movedIds === []) {
+            return self::SUCCESS;
+        }
+
+        $this->info('Reenviando paquete del coordinador para la fecha nueva:');
+
+        return $this->sendPackages(
+            $movedIds,
+            $sentBy,
+            false,
+            true,
+            0,
+            'VILLANUEVA',
+            $this->coordinatorDonorBatchIdForBackfill('VILLANUEVA'),
         );
     }
 
