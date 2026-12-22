@@ -19,6 +19,7 @@ use App\Support\ParetoPassThreshold;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 
 class SeedInoperativePlateInspectionsCommand extends Command
@@ -45,6 +46,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--shift-inspection-years-from=2025 : Año de first_inspected_on a reemplazar}
                             {--reattach-packages : Tras mover fechas, reenvía paquetes (VILLANUEVA)}
                             {--sync-inoperative-dates : Alinea first_inspected_on al Excel (misma fecha en listado y PDF)}
+                            {--backfill-pass-signatures : Copia firma SST (Stalin) y conductor en 1ra ronda si faltan (placas inoperativo)}
                             {--dry-run : Solo simula, no crea registros}';
 
     protected $description = 'Crea inspecciones en fechas de inoperativo (Excel) con firma SST de Stalin y firma de conductor reutilizada';
@@ -182,6 +184,10 @@ class SeedInoperativePlateInspectionsCommand extends Command
                 (bool) $this->option('reattach-packages'),
                 (int) $this->option('sent-by'),
             );
+        }
+
+        if ($this->option('backfill-pass-signatures')) {
+            return $this->backfillInoperativePassSignatures($inspectorId, $dryRun);
         }
 
         $shiftToYear = trim((string) $this->option('shift-inspection-years-to'));
@@ -433,25 +439,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
             }
         }
 
-        UnitChecklistSignature::query()
-            ->where('unit_checklist_id', $checklist->id)
-            ->where('inspection_pass', 'first')
-            ->where('slot', 'sst')
-            ->update([
-                'signer_name' => $stalinSig->signer_name,
-                'signature_path' => $stalinSig->signature_path,
-                'signed_at' => $lima,
-            ]);
-
-        UnitChecklistSignature::query()
-            ->where('unit_checklist_id', $checklist->id)
-            ->where('inspection_pass', 'first')
-            ->where('slot', 'driver')
-            ->update([
-                'signer_name' => $checklist->driver_name ?: $driverSig->signer_name,
-                'signature_path' => $driverSig->signature_path,
-                'signed_at' => $lima,
-            ]);
+        $this->applyFirstPassSignatureImages($checklist, $stalinSig, $driverSig, $lima);
 
         $percent = $this->approveFirstPass($checklist->fresh(['answers.item']), $lima);
 
@@ -774,6 +762,171 @@ class SeedInoperativePlateInspectionsCommand extends Command
             0,
             'VILLANUEVA',
         );
+    }
+
+    private function backfillInoperativePassSignatures(int $inspectorId, bool $dryRun): int
+    {
+        if ($inspectorId > 0 && ! User::query()->whereKey($inspectorId)->exists()) {
+            $this->error("No existe el usuario inspector id={$inspectorId}.");
+
+            return self::FAILURE;
+        }
+
+        try {
+            $stalinSig = $this->resolveStalinSignature($inspectorId);
+        } catch (RuntimeException $exception) {
+            $this->error($exception->getMessage());
+
+            return self::FAILURE;
+        }
+
+        $driverSig = UnitChecklistSignature::query()
+            ->where('slot', 'driver')
+            ->where('inspection_pass', 'first')
+            ->whereNotNull('signature_path')
+            ->latest('id')
+            ->first();
+
+        if ($driverSig === null || ! filled($driverSig->signature_path)) {
+            $this->error('No hay firma de conductor guardada en el tenant.');
+
+            return self::FAILURE;
+        }
+
+        $normalizedPlates = array_map(
+            static fn (string $plate): string => strtoupper(trim($plate)),
+            self::INOPERATIVE_PLATES,
+        );
+
+        $checklists = UnitChecklist::query()
+            ->where(function ($query) use ($normalizedPlates): void {
+                foreach ($normalizedPlates as $plate) {
+                    $query->orWhereRaw('upper(trim(plate_number)) = ?', [$plate]);
+                }
+            })
+            ->orderBy('plate_number')
+            ->orderBy('id')
+            ->get();
+
+        $rows = [];
+        $updated = 0;
+
+        foreach ($checklists as $checklist) {
+            $lima = $this->limaForChecklist($checklist);
+            $needs = $this->checklistMissingFirstPassSignatures($checklist);
+
+            if ($needs === []) {
+                $rows[] = [
+                    $checklist->plate_number ?? '—',
+                    (string) $checklist->id,
+                    'completo',
+                    'SST y conductor con imagen',
+                ];
+
+                continue;
+            }
+
+            if ($dryRun) {
+                $rows[] = [
+                    $checklist->plate_number ?? '—',
+                    (string) $checklist->id,
+                    'corregiría',
+                    'Falta: '.implode(', ', $needs),
+                ];
+                $updated++;
+
+                continue;
+            }
+
+            foreach (['first', 'second'] as $pass) {
+                foreach (['driver', 'sst'] as $slot) {
+                    UnitChecklistSignature::query()->firstOrCreate(
+                        [
+                            'unit_checklist_id' => $checklist->id,
+                            'inspection_pass' => $pass,
+                            'slot' => $slot,
+                        ],
+                        [
+                            'signer_name' => $slot === 'driver'
+                                ? $checklist->driver_name
+                                : $stalinSig->signer_name,
+                        ],
+                    );
+                }
+            }
+
+            $this->applyFirstPassSignatureImages($checklist, $stalinSig, $driverSig, $lima);
+            $updated++;
+            $rows[] = [
+                $checklist->plate_number ?? '—',
+                (string) $checklist->id,
+                'firmas ok',
+                'SST + conductor (1ra)',
+            ];
+        }
+
+        $this->table(['Placa', 'ID', 'Estado', 'Detalle'], $rows);
+        $this->info("Inspecciones revisadas: {$checklists->count()}. Con firmas aplicadas o pendientes: {$updated}".($dryRun ? ' (simulación)' : ''));
+
+        return self::SUCCESS;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function checklistMissingFirstPassSignatures(UnitChecklist $checklist): array
+    {
+        $missing = [];
+
+        foreach (['sst' => 'Inspector SST', 'driver' => 'Conductor'] as $slot => $label) {
+            $signature = UnitChecklistSignature::query()
+                ->where('unit_checklist_id', $checklist->id)
+                ->where('inspection_pass', 'first')
+                ->where('slot', $slot)
+                ->first();
+
+            if ($signature === null || $this->signatureFileMissing($signature->signature_path)) {
+                $missing[] = $label;
+            }
+        }
+
+        return $missing;
+    }
+
+    private function signatureFileMissing(?string $path): bool
+    {
+        if (! filled($path)) {
+            return true;
+        }
+
+        return ! Storage::disk('public')->exists($path);
+    }
+
+    private function applyFirstPassSignatureImages(
+        UnitChecklist $checklist,
+        UnitChecklistSignature $stalinSig,
+        UnitChecklistSignature $driverSig,
+        Carbon $lima,
+    ): void {
+        UnitChecklistSignature::query()
+            ->where('unit_checklist_id', $checklist->id)
+            ->where('inspection_pass', 'first')
+            ->where('slot', 'sst')
+            ->update([
+                'signer_name' => $stalinSig->signer_name,
+                'signature_path' => $stalinSig->signature_path,
+                'signed_at' => $lima,
+            ]);
+
+        UnitChecklistSignature::query()
+            ->where('unit_checklist_id', $checklist->id)
+            ->where('inspection_pass', 'first')
+            ->where('slot', 'driver')
+            ->update([
+                'signer_name' => $checklist->driver_name ?: $driverSig->signer_name,
+                'signature_path' => $driverSig->signature_path,
+                'signed_at' => $lima,
+            ]);
     }
 
     private function syncInoperativeInspectionDates(bool $dryRun, bool $reattachPackages, int $sentBy): int
