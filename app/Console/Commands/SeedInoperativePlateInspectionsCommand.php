@@ -210,15 +210,6 @@ class SeedInoperativePlateInspectionsCommand extends Command
         }
 
         $setInspectedTime = trim((string) $this->option('set-first-inspected-time'));
-
-        if ($setInspectedTime !== '') {
-            return $this->setFirstInspectedTimeForPlates(
-                $setInspectedTime,
-                trim((string) $this->option('from-first-inspected-on')),
-                $dryRun,
-            );
-        }
-
         $setInspectedOn = trim((string) $this->option('set-first-inspected-on'));
 
         if ($setInspectedOn !== '') {
@@ -229,6 +220,15 @@ class SeedInoperativePlateInspectionsCommand extends Command
                 (bool) $this->option('reattach-packages'),
                 (bool) $this->option('restamp-photos'),
                 (int) $this->option('sent-by'),
+                $setInspectedTime !== '' ? $setInspectedTime : null,
+            );
+        }
+
+        if ($setInspectedTime !== '') {
+            return $this->setFirstInspectedTimeForPlates(
+                $setInspectedTime,
+                trim((string) $this->option('from-first-inspected-on')),
+                $dryRun,
             );
         }
 
@@ -851,6 +851,12 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
             $checklists = $query->orderBy('id')->get();
 
+            if ($checklists->isEmpty()) {
+                $rows[] = [$plate, '—', '—', 'sin coincidencias'];
+
+                continue;
+            }
+
             foreach ($checklists as $checklist) {
                 $date = $checklist->first_inspected_on?->format('Y-m-d');
 
@@ -896,7 +902,19 @@ class SeedInoperativePlateInspectionsCommand extends Command
         bool $reattachPackages,
         bool $restampPhotos,
         int $sentBy,
+        ?string $inspectedTimeOverride = null,
     ): int {
+        $forcedInspectedTime = null;
+
+        if ($inspectedTimeOverride !== null && trim($inspectedTimeOverride) !== '') {
+            try {
+                $forcedInspectedTime = Carbon::parse($inspectedTimeOverride)->format('H:i:s');
+            } catch (\Throwable) {
+                $this->error('Hora inválida en --set-first-inspected-time (usa 09:31 o 09:31:00).');
+
+                return self::FAILURE;
+            }
+        }
         try {
             $targetDate = Carbon::parse($targetDate)->toDateString();
         } catch (\Throwable) {
@@ -947,12 +965,33 @@ class SeedInoperativePlateInspectionsCommand extends Command
                 $current = $checklist->first_inspected_on?->format('Y-m-d') ?? '—';
 
                 if ($current === $targetDate) {
-                    if ($restampPhotos && ! $dryRun) {
-                        $photoDetail = $this->restampChecklistPhotos($checklist, $targetDate, $this->parseRestampPhotoTime());
-                        $rows[] = [$plate, (string) $checklist->id, $current, 'fecha ok'.$photoDetail];
-                    } else {
-                        $rows[] = [$plate, (string) $checklist->id, $current, 'ya en fecha'];
+                    $resultLabel = 'fecha ok';
+
+                    if (! $dryRun) {
+                        if ($forcedInspectedTime !== null) {
+                            $this->applyFirstInspectedTime($checklist, $targetDate, $forcedInspectedTime);
+                            $resultLabel = "fecha ok, hora → {$forcedInspectedTime}";
+                        }
+
+                        if ($restampPhotos) {
+                            $photoTime = $this->parseRestampPhotoTime() ?? $forcedInspectedTime;
+                            $photoDetail = $this->restampChecklistPhotos($checklist->fresh(), $targetDate, $photoTime);
+                            $rows[] = [$plate, (string) $checklist->id, $current, $resultLabel.$photoDetail];
+
+                            continue;
+                        }
                     }
+
+                    if ($restampPhotos && $dryRun) {
+                        $count = UnitChecklistPhoto::query()
+                            ->where('unit_checklist_id', $checklist->id)
+                            ->count();
+                        $rows[] = [$plate, (string) $checklist->id, $current, $resultLabel.', '.$count.' foto(s) se resellarían'];
+
+                        continue;
+                    }
+
+                    $rows[] = [$plate, (string) $checklist->id, $current, $forcedInspectedTime !== null ? $resultLabel : 'ya en fecha'];
 
                     continue;
                 }
@@ -975,10 +1014,11 @@ class SeedInoperativePlateInspectionsCommand extends Command
                 $photoDetail = '';
 
                 if (! $dryRun) {
-                    $this->moveChecklistDate($checklist, $targetDate);
+                    $this->moveChecklistDate($checklist, $targetDate, $forcedInspectedTime);
 
                     if ($restampPhotos) {
-                        $photoDetail = $this->restampChecklistPhotos($checklist->fresh(), $targetDate, $this->parseRestampPhotoTime());
+                        $photoTime = $this->parseRestampPhotoTime() ?? $forcedInspectedTime;
+                        $photoDetail = $this->restampChecklistPhotos($checklist->fresh(), $targetDate, $photoTime);
                     }
                 } elseif ($restampPhotos) {
                     $count = UnitChecklistPhoto::query()
@@ -1654,18 +1694,45 @@ class SeedInoperativePlateInspectionsCommand extends Command
         return $parsed->toDateString();
     }
 
-    private function moveChecklistDate(UnitChecklist $checklist, string $date): void
+    private function applyFirstInspectedTime(UnitChecklist $checklist, string $date, string $time): void
     {
-        $time = substr((string) ($checklist->first_inspected_time ?: '09:30:00'), 0, 8);
+        $time = substr($time, 0, 8);
+        $lima = Carbon::parse("{$date} {$time}", config('app.timezone', 'America/Lima'));
+
+        $checklist->update([
+            'first_inspected_time' => Carbon::parse($time)->format('H:i:s'),
+            'started_at' => $lima,
+            'first_finished_at' => $checklist->first_finished_at !== null ? $lima : null,
+        ]);
+
+        UnitChecklistSignature::query()
+            ->where('unit_checklist_id', $checklist->id)
+            ->where('inspection_pass', 'first')
+            ->whereIn('slot', ['driver', 'sst'])
+            ->update(['signed_at' => $lima]);
+    }
+
+    private function moveChecklistDate(UnitChecklist $checklist, string $date, ?string $timeOverride = null): void
+    {
+        $time = $timeOverride !== null
+            ? substr($timeOverride, 0, 8)
+            : substr((string) ($checklist->first_inspected_time ?: '09:30:00'), 0, 8);
+
         $lima = Carbon::parse("{$date} {$time}", 'America/Lima');
         $oldBatchId = $checklist->inspection_batch_id;
 
-        $checklist->update([
+        $payload = [
             'first_inspected_on' => $date,
             'started_at' => $lima,
             'first_finished_at' => $checklist->first_finished_at ? $lima : null,
             'inspection_batch_id' => null,
-        ]);
+        ];
+
+        if ($timeOverride !== null) {
+            $payload['first_inspected_time'] = Carbon::parse($time)->format('H:i:s');
+        }
+
+        $checklist->update($payload);
 
         UnitChecklistSignature::query()
             ->where('unit_checklist_id', $checklist->id)
