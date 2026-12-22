@@ -53,6 +53,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--set-first-inspected-on= : Fija fecha 1.ª inspección (con --plates; no toca fotos)}
                             {--from-first-inspected-on= : Solo registros con esta fecha actual (YYYY-MM-DD)}
                             {--restamp-photos : Con --set-first-inspected-on, actualiza captured_at y sello en la imagen}
+                            {--set-first-inspected-time= : Hora firmas SST/conductor 1ra (ej. 08:25); no cambia fotos}
                             {--dry-run : Solo simula, no crea registros}';
 
     protected $description = 'Crea inspecciones en fechas de inoperativo (Excel) con firma SST de Stalin y firma de conductor reutilizada';
@@ -198,6 +199,16 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
         if ($this->option('backfill-coordinator-signatures')) {
             return $this->backfillCoordinatorBatchSignatures($dryRun, (int) $this->option('sent-by'));
+        }
+
+        $setInspectedTime = trim((string) $this->option('set-first-inspected-time'));
+
+        if ($setInspectedTime !== '') {
+            return $this->setFirstInspectedTimeForPlates(
+                $setInspectedTime,
+                trim((string) $this->option('from-first-inspected-on')),
+                $dryRun,
+            );
         }
 
         $setInspectedOn = trim((string) $this->option('set-first-inspected-on'));
@@ -785,6 +796,89 @@ class SeedInoperativePlateInspectionsCommand extends Command
             0,
             'VILLANUEVA',
         );
+    }
+
+    private function setFirstInspectedTimeForPlates(
+        string $timeRaw,
+        string $onlyFromDate,
+        bool $dryRun,
+    ): int {
+        try {
+            $time = Carbon::parse($timeRaw)->format('H:i:s');
+        } catch (\Throwable) {
+            $this->error('Hora inválida en --set-first-inspected-time (usa 08:25 o 08:25:00).');
+
+            return self::FAILURE;
+        }
+
+        $plates = $this->parsePlatesOption();
+
+        if ($plates === null || $plates === []) {
+            $this->error('Indica --plates=, por ejemplo T5K-098');
+
+            return self::FAILURE;
+        }
+
+        $fromDate = '';
+
+        if ($onlyFromDate !== '') {
+            try {
+                $fromDate = Carbon::parse($onlyFromDate)->toDateString();
+            } catch (\Throwable) {
+                $this->error('Fecha inválida en --from-first-inspected-on.');
+
+                return self::FAILURE;
+            }
+        }
+
+        $rows = [];
+
+        foreach ($plates as $plate) {
+            $query = UnitChecklist::query()
+                ->whereRaw('upper(trim(plate_number)) = ?', [$plate]);
+
+            if ($fromDate !== '') {
+                $query->whereDate('first_inspected_on', $fromDate);
+            }
+
+            $checklists = $query->orderBy('id')->get();
+
+            foreach ($checklists as $checklist) {
+                $date = $checklist->first_inspected_on?->format('Y-m-d');
+
+                if ($date === null) {
+                    $rows[] = [$plate, (string) $checklist->id, '—', 'sin fecha inspección'];
+                    continue;
+                }
+
+                $lima = Carbon::parse("{$date} {$time}", config('app.timezone', 'America/Lima'));
+                $prevTime = substr((string) ($checklist->first_inspected_time ?? '—'), 0, 8);
+
+                if ($dryRun) {
+                    $rows[] = [$plate, (string) $checklist->id, $prevTime, "SST+conductor → {$time}"];
+                    continue;
+                }
+
+                $checklist->update([
+                    'first_inspected_time' => $time,
+                    'started_at' => $lima,
+                    'first_finished_at' => $checklist->first_finished_at !== null ? $lima : null,
+                ]);
+
+                UnitChecklistSignature::query()
+                    ->where('unit_checklist_id', $checklist->id)
+                    ->where('inspection_pass', 'first')
+                    ->whereIn('slot', ['driver', 'sst'])
+                    ->update(['signed_at' => $lima]);
+
+                $rows[] = [$plate, (string) $checklist->id, $prevTime, "SST+conductor → {$time}"];
+            }
+        }
+
+        $this->table(['Placa', 'ID', 'Hora anterior', 'Resultado'], $rows);
+        $this->line('Las fotos (captured_at / sello en imagen) no se modifican.');
+
+        return self::SUCCESS;
     }
 
     private function setFirstInspectedOnForPlates(
