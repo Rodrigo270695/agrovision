@@ -52,7 +52,8 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--backfill-coordinator-signatures : Paquete firmado Villanueva (misma firma) en todas las inspecciones inoperativo}
                             {--set-first-inspected-on= : Fija fecha 1.ª inspección (con --plates; no toca fotos)}
                             {--from-first-inspected-on= : Solo registros con esta fecha actual (YYYY-MM-DD)}
-                            {--restamp-photos : Con --set-first-inspected-on, actualiza captured_at y sello en la imagen}
+                            {--restamp-photos : Actualiza captured_at y sello en imagen (con --plates / fecha)}
+                            {--restamp-photo-time= : Hora en el sello de fotos (ej. 09:30); con --restamp-photos}
                             {--set-first-inspected-time= : Hora firmas SST/conductor 1ra (ej. 08:25); no cambia fotos}
                             {--dry-run : Solo simula, no crea registros}';
 
@@ -199,6 +200,13 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
         if ($this->option('backfill-coordinator-signatures')) {
             return $this->backfillCoordinatorBatchSignatures($dryRun, (int) $this->option('sent-by'));
+        }
+
+        if ($this->option('restamp-photos') && trim((string) $this->option('set-first-inspected-on')) === '') {
+            return $this->restampPhotosForPlatesOnly(
+                trim((string) $this->option('from-first-inspected-on')),
+                $dryRun,
+            );
         }
 
         $setInspectedTime = trim((string) $this->option('set-first-inspected-time'));
@@ -940,7 +948,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
                 if ($current === $targetDate) {
                     if ($restampPhotos && ! $dryRun) {
-                        $photoDetail = $this->restampChecklistPhotos($checklist, $targetDate);
+                        $photoDetail = $this->restampChecklistPhotos($checklist, $targetDate, $this->parseRestampPhotoTime());
                         $rows[] = [$plate, (string) $checklist->id, $current, 'fecha ok'.$photoDetail];
                     } else {
                         $rows[] = [$plate, (string) $checklist->id, $current, 'ya en fecha'];
@@ -970,7 +978,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
                     $this->moveChecklistDate($checklist, $targetDate);
 
                     if ($restampPhotos) {
-                        $photoDetail = $this->restampChecklistPhotos($checklist->fresh(), $targetDate);
+                        $photoDetail = $this->restampChecklistPhotos($checklist->fresh(), $targetDate, $this->parseRestampPhotoTime());
                     }
                 } elseif ($restampPhotos) {
                     $count = UnitChecklistPhoto::query()
@@ -1012,7 +1020,68 @@ class SeedInoperativePlateInspectionsCommand extends Command
         );
     }
 
-    private function restampChecklistPhotos(UnitChecklist $checklist, string $targetDate): string
+    private function restampPhotosForPlatesOnly(string $onlyFromDate, bool $dryRun): int
+    {
+        $plates = $this->parsePlatesOption();
+
+        if ($plates === null || $plates === []) {
+            $this->error('Indica --plates=, por ejemplo T5M-111');
+
+            return self::FAILURE;
+        }
+
+        $forcedTime = $this->parseRestampPhotoTime();
+        $rows = [];
+
+        foreach ($plates as $plate) {
+            $query = UnitChecklist::query()
+                ->whereRaw('upper(trim(plate_number)) = ?', [$plate]);
+
+            if ($onlyFromDate !== '') {
+                try {
+                    $query->whereDate('first_inspected_on', Carbon::parse($onlyFromDate)->toDateString());
+                } catch (\Throwable) {
+                    $this->error('Fecha inválida en --from-first-inspected-on.');
+
+                    return self::FAILURE;
+                }
+            }
+
+            foreach ($query->orderBy('id')->get() as $checklist) {
+                $date = $checklist->first_inspected_on?->format('Y-m-d') ?? '—';
+
+                if ($dryRun) {
+                    $count = UnitChecklistPhoto::query()->where('unit_checklist_id', $checklist->id)->count();
+                    $rows[] = [$plate, (string) $checklist->id, $date, "resellaría {$count} foto(s)"];
+                    continue;
+                }
+
+                $detail = $this->restampChecklistPhotos($checklist, (string) $date, $forcedTime);
+                $rows[] = [$plate, (string) $checklist->id, $date, trim($detail, ', ')];
+            }
+        }
+
+        $this->table(['Placa', 'ID', 'Fecha 1ra', 'Resultado'], $rows);
+
+        return self::SUCCESS;
+    }
+
+    private function parseRestampPhotoTime(): ?string
+    {
+        $raw = trim((string) $this->option('restamp-photo-time'));
+
+        if ($raw === '') {
+            return null;
+        }
+
+        try {
+            return Carbon::parse($raw)->format('H:i:s');
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function restampChecklistPhotos(UnitChecklist $checklist, string $targetDate, ?string $forcedTime = null): string
     {
         $photos = UnitChecklistPhoto::query()
             ->where('unit_checklist_id', $checklist->id)
@@ -1027,7 +1096,9 @@ class SeedInoperativePlateInspectionsCommand extends Command
         $restamped = 0;
 
         foreach ($photos as $photo) {
-            $time = $photo->captured_at?->timezone(config('app.timezone'))->format('H:i:s') ?? $defaultTime;
+            $time = $forcedTime
+                ?? $photo->captured_at?->timezone(config('app.timezone'))->format('H:i:s')
+                ?? $defaultTime;
             $lima = Carbon::parse("{$targetDate} {$time}", config('app.timezone', 'America/Lima'));
             $absolute = Storage::disk($photo->disk)->path($photo->path);
 
