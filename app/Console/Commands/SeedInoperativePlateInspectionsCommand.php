@@ -125,7 +125,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
         ['plate' => 'T5M-111', 'start' => '2026-12-01'],
         ['plate' => 'T5M-105', 'start' => '2026-10-24'],
         ['plate' => 'T5M-105', 'start' => '2026-12-11'],
-        ['plate' => 'T5M-121', 'start' => '2026-10-11'],
+        ['plate' => 'T5M-121', 'end' => '2026-10-27'],
         ['plate' => 'T5M-121', 'start' => '2026-12-11'],
         ['plate' => 'T5M-358', 'start' => '2026-12-01'],
         ['plate' => 'T5M-358', 'start' => '2026-12-11'],
