@@ -41,6 +41,9 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--sign-coordinator-from-latest-batch : Copia firma de coordinador del último paquete firmado (con envío)}
                             {--copy-coordinator-signature-from-batch= : ID de paquete firmado o «latest» para copiar firma}
                             {--fix-exigencias-yes : En todas las inspecciones de placas inoperativo (Excel), ítems exigencias 1–4 en SÍ}
+                            {--shift-inspection-years-to= : Pasa inspecciones inoperativo de --shift-inspection-years-from a este año (ej. 2026)}
+                            {--shift-inspection-years-from=2025 : Año de first_inspected_on a reemplazar}
+                            {--reattach-packages : Tras mover fechas, reenvía paquetes (VILLANUEVA)}
                             {--dry-run : Solo simula, no crea registros}';
 
     protected $description = 'Crea inspecciones en fechas de inoperativo (Excel) con firma SST de Stalin y firma de conductor reutilizada';
@@ -85,7 +88,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
      */
     private const INOPERATIVE_START_ONLY = [
         ['plate' => 'T5K-311', 'start' => '2026-10-16'],
-        ['plate' => 'T5K-088', 'start' => '2025-02-17'],
+        ['plate' => 'T5K-088', 'start' => '2026-02-17'],
     ];
 
     /**
@@ -138,6 +141,20 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
         if ($this->option('fix-exigencias-yes')) {
             return $this->fixExigenciasYes($dryRun);
+        }
+
+        $shiftToYear = trim((string) $this->option('shift-inspection-years-to'));
+
+        if ($shiftToYear !== '' && ctype_digit($shiftToYear)) {
+            $fromYear = (int) $this->option('shift-inspection-years-from');
+
+            return $this->shiftInoperativeInspectionYears(
+                $fromYear,
+                (int) $shiftToYear,
+                $dryRun,
+                (bool) $this->option('reattach-packages'),
+                (int) $this->option('sent-by'),
+            );
         }
 
         if ($this->option('reschedule-after-end')) {
@@ -716,6 +733,116 @@ class SeedInoperativePlateInspectionsCommand extends Command
             0,
             'VILLANUEVA',
         );
+    }
+
+    private function shiftInoperativeInspectionYears(
+        int $fromYear,
+        int $toYear,
+        bool $dryRun,
+        bool $reattachPackages,
+        int $sentBy,
+    ): int {
+        if ($fromYear === $toYear) {
+            $this->error('El año origen y destino son iguales.');
+
+            return self::FAILURE;
+        }
+
+        $normalizedPlates = array_map(
+            static fn (string $plate): string => strtoupper(trim($plate)),
+            self::INOPERATIVE_PLATES,
+        );
+
+        $checklists = UnitChecklist::query()
+            ->where(function ($query) use ($normalizedPlates): void {
+                foreach ($normalizedPlates as $plate) {
+                    $query->orWhereRaw('upper(trim(plate_number)) = ?', [$plate]);
+                }
+            })
+            ->whereYear('first_inspected_on', $fromYear)
+            ->orderBy('id')
+            ->get();
+
+        if ($checklists->isEmpty()) {
+            $this->warn("No hay inspecciones inoperativo con año {$fromYear}.");
+
+            return self::SUCCESS;
+        }
+
+        $rows = [];
+        $movedIds = [];
+
+        foreach ($checklists as $checklist) {
+            $current = $checklist->first_inspected_on?->format('Y-m-d') ?? '—';
+            $target = $this->shiftDateToYear($current, $toYear);
+            $plate = $checklist->plate_number ?? '—';
+
+            $duplicate = UnitChecklist::query()
+                ->whereKeyNot($checklist->id)
+                ->whereDate('first_inspected_on', $target)
+                ->where(function ($query) use ($checklist, $plate): void {
+                    $query->where('unit_id', $checklist->unit_id)
+                        ->orWhereRaw('upper(trim(plate_number)) = ?', [mb_strtoupper(trim($plate))]);
+                })
+                ->value('id');
+
+            if ($duplicate !== null) {
+                $rows[] = [$plate, $current, $target, 'conflicto', "id {$checklist->id}, ya existe {$duplicate}"];
+                continue;
+            }
+
+            if ($current === $target) {
+                $rows[] = [$plate, $current, $target, 'sin cambio', "id {$checklist->id}"];
+                $movedIds[] = (string) $checklist->id;
+                continue;
+            }
+
+            if (! $dryRun) {
+                $this->moveChecklistDate($checklist, $target);
+            }
+
+            $rows[] = [
+                $plate,
+                $current,
+                $target,
+                $dryRun ? 'movería' : 'movida',
+                "id {$checklist->id}",
+            ];
+            $movedIds[] = (string) $checklist->id;
+        }
+
+        $this->table(['Placa', 'Fecha actual', 'Nueva fecha', 'Estado', 'Detalle'], $rows);
+
+        if ($dryRun || ! $reattachPackages || $movedIds === []) {
+            if ($dryRun && $reattachPackages && $movedIds !== []) {
+                $this->info('Con --reattach-packages se reenviarían paquetes tras mover fechas.');
+            }
+
+            return self::SUCCESS;
+        }
+
+        $this->info('Reenviando paquetes a las fechas nuevas:');
+
+        return $this->sendPackages(
+            $movedIds,
+            $sentBy,
+            false,
+            true,
+            0,
+            'VILLANUEVA',
+            $this->resolveCoordinatorDonorBatchId('VILLANUEVA'),
+        );
+    }
+
+    private function shiftDateToYear(string $date, int $toYear): string
+    {
+        $parsed = Carbon::parse($date)->year($toYear);
+
+        while ($parsed->isWeekend()) {
+            $parsed->subDay();
+        }
+
+        return $parsed->toDateString();
     }
 
     private function moveChecklistDate(UnitChecklist $checklist, string $date): void
