@@ -38,31 +38,33 @@ class SeedInoperativePlateInspectionsCommand extends Command
     protected $description = 'Crea inspecciones en fechas de inoperativo (Excel) con firma SST de Stalin y firma de conductor reutilizada';
 
     /**
-     * @var list<array{plate: string, on: string}>
+     * Fin de inoperativo (Excel). La inspección va 2 días después; si cae sábado o domingo, el lunes siguiente.
+     *
+     * @var list<array{plate: string, end: string}>
      */
-    private const JOBS = [
-        ['plate' => 'T5M-156', 'on' => '2026-10-29'],
-        ['plate' => 'T5K-362', 'on' => '2026-11-14'],
-        ['plate' => 'T5M-120', 'on' => '2026-10-24'],
-        ['plate' => 'T5M-111', 'on' => '2026-10-18'],
-        ['plate' => 'T5M-111', 'on' => '2026-11-14'],
-        ['plate' => 'T5M-359', 'on' => '2026-11-05'],
-        ['plate' => 'T5K-099', 'on' => '2026-08-18'],
+    private const INOPERATIVE_ENDS = [
+        ['plate' => 'T5M-156', 'end' => '2026-10-27'],
+        ['plate' => 'T5K-362', 'end' => '2026-11-12'],
+        ['plate' => 'T5M-120', 'end' => '2026-10-22'],
+        ['plate' => 'T5M-111', 'end' => '2026-10-16'],
+        ['plate' => 'T5M-111', 'end' => '2026-11-12'],
+        ['plate' => 'T5M-359', 'end' => '2026-11-03'],
+        ['plate' => 'T5K-099', 'end' => '2026-08-16'],
     ];
 
     /**
-     * Fecha de fin del Excel + 2 días. IDs creados en prod.
+     * IDs de inspección en prod, en el mismo orden que INOPERATIVE_ENDS.
      *
-     * @var array<int, array{plate: string, from: string, to: string}>
+     * @var array<int, array{plate: string, end: string}>
      */
-    private const RESCHEDULE = [
-        1412 => ['plate' => 'T5M-156', 'from' => '2026-10-25', 'to' => '2026-10-29'],
-        1413 => ['plate' => 'T5K-362', 'from' => '2026-10-15', 'to' => '2026-11-14'],
-        1414 => ['plate' => 'T5M-120', 'from' => '2026-10-19', 'to' => '2026-10-24'],
-        1415 => ['plate' => 'T5M-111', 'from' => '2026-09-15', 'to' => '2026-10-18'],
-        1416 => ['plate' => 'T5M-111', 'from' => '2026-11-11', 'to' => '2026-11-14'],
-        1417 => ['plate' => 'T5M-359', 'from' => '2026-11-02', 'to' => '2026-11-05'],
-        1418 => ['plate' => 'T5K-099', 'from' => '2026-08-05', 'to' => '2026-08-18'],
+    private const RESCHEDULE_BY_ID = [
+        1412 => ['plate' => 'T5M-156', 'end' => '2026-10-27'],
+        1413 => ['plate' => 'T5K-362', 'end' => '2026-11-12'],
+        1414 => ['plate' => 'T5M-120', 'end' => '2026-10-22'],
+        1415 => ['plate' => 'T5M-111', 'end' => '2026-10-16'],
+        1416 => ['plate' => 'T5M-111', 'end' => '2026-11-12'],
+        1417 => ['plate' => 'T5M-359', 'end' => '2026-11-03'],
+        1418 => ['plate' => 'T5K-099', 'end' => '2026-08-16'],
     ];
 
     /** Inspecciones creadas en prod (dic 2026) para atajo de paquetes. */
@@ -155,7 +157,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
         $rows = [];
 
         if ($dryRun) {
-            foreach (self::JOBS as $job) {
+            foreach ($this->inoperativeJobs() as $job) {
                 $rows[] = $this->previewJob($job, $inspectorId);
             }
             $this->table(['Placa', 'Fecha', 'Resultado', 'Detalle'], $rows);
@@ -164,15 +166,16 @@ class SeedInoperativePlateInspectionsCommand extends Command
         }
 
         DB::transaction(function () use ($inspectorId, $stalinSig, $driverSig, &$rows): void {
-            foreach (self::JOBS as $job) {
+            foreach ($this->inoperativeJobs() as $job) {
                 $rows[] = $this->runJob($job, $inspectorId, $stalinSig, $driverSig);
             }
         });
 
         $this->table(['Placa', 'Fecha', 'Resultado', 'Detalle'], $rows);
 
+        $jobCount = count($this->inoperativeJobs());
         $created = collect($rows)->filter(fn (array $row) => ($row[2] ?? '') === 'creada')->count();
-        $this->info("Listo. Creadas: {$created} / ".count(self::JOBS));
+        $this->info("Listo. Creadas: {$created} / {$jobCount}");
 
         return self::SUCCESS;
     }
@@ -423,11 +426,12 @@ class SeedInoperativePlateInspectionsCommand extends Command
         $rows = [];
         $movedIds = [];
 
-        foreach (self::RESCHEDULE as $id => $plan) {
+        foreach (self::RESCHEDULE_BY_ID as $id => $plan) {
+            $target = self::inspectionOnAfterInoperativeEnd($plan['end']);
             $checklist = UnitChecklist::query()->find($id);
 
             if ($checklist === null) {
-                $rows[] = [$plan['plate'], $plan['to'], 'no existe', "id {$id}"];
+                $rows[] = [$plan['plate'], $plan['end'], $target, 'no existe', "id {$id}"];
                 continue;
             }
 
@@ -435,13 +439,13 @@ class SeedInoperativePlateInspectionsCommand extends Command
             $current = $checklist->first_inspected_on?->format('Y-m-d') ?? '—';
 
             if ($plate !== $plan['plate']) {
-                $rows[] = [$plate, $current, 'placa distinta', "id {$id}, esperaba {$plan['plate']}"];
+                $rows[] = [$plate, $plan['end'], $target, 'placa distinta', "id {$id}, esperaba {$plan['plate']}"];
                 continue;
             }
 
             $duplicate = UnitChecklist::query()
                 ->whereKeyNot($id)
-                ->whereDate('first_inspected_on', $plan['to'])
+                ->whereDate('first_inspected_on', $target)
                 ->where(function ($query) use ($checklist, $plate): void {
                     $query->where('unit_id', $checklist->unit_id)
                         ->orWhereRaw('upper(trim(plate_number)) = ?', [$plate]);
@@ -449,25 +453,31 @@ class SeedInoperativePlateInspectionsCommand extends Command
                 ->value('id');
 
             if ($duplicate !== null) {
-                $rows[] = [$plate, $plan['to'], 'conflicto', "ya existe id {$duplicate}"];
+                $rows[] = [$plate, $plan['end'], $target, 'conflicto', "ya existe id {$duplicate}"];
                 continue;
             }
 
-            if ($current === $plan['to']) {
-                $rows[] = [$plate, $plan['to'], 'ya en fecha', "id {$id}"];
+            if ($current === $target) {
+                $rows[] = [$plate, $plan['end'], $target, 'ya en fecha', "id {$id}"];
                 $movedIds[] = (string) $id;
                 continue;
             }
 
             if (! $dryRun) {
-                $this->moveChecklistDate($checklist, $plan['to']);
+                $this->moveChecklistDate($checklist, $target);
             }
 
-            $rows[] = [$plate, $plan['to'], $dryRun ? 'movería' : 'movida', "id {$id}: {$current} → {$plan['to']}"];
+            $rows[] = [
+                $plate,
+                $plan['end'],
+                $target,
+                $dryRun ? 'movería' : 'movida',
+                "id {$id}: {$current} → {$target}",
+            ];
             $movedIds[] = (string) $id;
         }
 
-        $this->table(['Placa', 'Nueva fecha', 'Estado', 'Detalle'], $rows);
+        $this->table(['Placa', 'Fin inoperativo', 'Inspección (lun–vie)', 'Estado', 'Detalle'], $rows);
 
         if ($movedIds === []) {
             $this->warn('No hay inspecciones para reprogramar.');
@@ -477,9 +487,10 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
         if ($dryRun) {
             $this->info('Paquetes que se reenviarían (fecha nueva):');
-            foreach (self::RESCHEDULE as $id => $plan) {
+            foreach (self::RESCHEDULE_BY_ID as $id => $plan) {
                 if (in_array((string) $id, $movedIds, true)) {
-                    $this->line("  · {$plan['plate']} → {$plan['to']} (id {$id})");
+                    $on = self::inspectionOnAfterInoperativeEnd($plan['end']);
+                    $this->line("  · {$plan['plate']} fin {$plan['end']} → inspección {$on} (id {$id})");
                 }
             }
 
@@ -523,6 +534,37 @@ class SeedInoperativePlateInspectionsCommand extends Command
                 InspectionBatch::query()->whereKey($oldBatchId)->delete();
             }
         }
+    }
+
+    /**
+     * Dos días hábiles calendario después del fin; si cae fin de semana, el lunes siguiente.
+     */
+    private static function inspectionOnAfterInoperativeEnd(string $endDate): string
+    {
+        $date = Carbon::parse($endDate)->addDays(2);
+
+        while ($date->isWeekend()) {
+            $date->addDay();
+        }
+
+        return $date->toDateString();
+    }
+
+    /**
+     * @return list<array{plate: string, on: string}>
+     */
+    private function inoperativeJobs(): array
+    {
+        $jobs = [];
+
+        foreach (self::INOPERATIVE_ENDS as $row) {
+            $jobs[] = [
+                'plate' => $row['plate'],
+                'on' => self::inspectionOnAfterInoperativeEnd($row['end']),
+            ];
+        }
+
+        return $jobs;
     }
 
     private function findUnit(string $plate): ?Unit
