@@ -753,7 +753,7 @@ export function ChecklistsTable({
             },
             {
                 key: 'first_inspected_on',
-                header: 'Creado',
+                header: '1.ª inspección',
                 sortable: true,
                 cell: (item) => {
                     const time = formatInspectionTime(item.first_inspected_time);

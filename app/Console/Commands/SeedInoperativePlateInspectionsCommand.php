@@ -44,6 +44,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--shift-inspection-years-to= : Pasa inspecciones inoperativo de --shift-inspection-years-from a este año (ej. 2026)}
                             {--shift-inspection-years-from=2025 : Año de first_inspected_on a reemplazar}
                             {--reattach-packages : Tras mover fechas, reenvía paquetes (VILLANUEVA)}
+                            {--sync-inoperative-dates : Alinea first_inspected_on al Excel (misma fecha en listado y PDF)}
                             {--dry-run : Solo simula, no crea registros}';
 
     protected $description = 'Crea inspecciones en fechas de inoperativo (Excel) con firma SST de Stalin y firma de conductor reutilizada';
@@ -89,6 +90,38 @@ class SeedInoperativePlateInspectionsCommand extends Command
     private const INOPERATIVE_START_ONLY = [
         ['plate' => 'T5K-311', 'start' => '2026-10-16'],
         ['plate' => 'T5K-088', 'start' => '2026-02-17'],
+    ];
+
+    /**
+     * Excel inoperativo completo: con fecha fin → inspección fin+2; solo inicio (sigue) → inicio−2.
+     *
+     * @var list<array{plate: string, end?: string, start?: string}>
+     */
+    private const INOPERATIVE_PERIODS = [
+        ['plate' => 'T5K-078', 'start' => '2026-10-24'],
+        ['plate' => 'T5M-156', 'end' => '2026-10-27'],
+        ['plate' => 'T5M-156', 'start' => '2026-11-30'],
+        ['plate' => 'T5M-156', 'start' => '2026-12-11'],
+        ['plate' => 'T5K-362', 'end' => '2026-11-12'],
+        ['plate' => 'T5K-362', 'start' => '2026-11-30'],
+        ['plate' => 'T5M-120', 'end' => '2026-10-22'],
+        ['plate' => 'T5M-120', 'start' => '2026-12-01'],
+        ['plate' => 'T5K-098', 'start' => '2026-10-31'],
+        ['plate' => 'T5K-098', 'start' => '2026-12-11'],
+        ['plate' => 'T5K-311', 'start' => '2026-10-16'],
+        ['plate' => 'T5K-088', 'start' => '2026-02-17'],
+        ['plate' => 'T5M-111', 'end' => '2026-10-16'],
+        ['plate' => 'T5M-111', 'end' => '2026-11-12'],
+        ['plate' => 'T5M-111', 'start' => '2026-12-01'],
+        ['plate' => 'T5M-105', 'start' => '2026-10-24'],
+        ['plate' => 'T5M-105', 'start' => '2026-12-11'],
+        ['plate' => 'T5M-121', 'start' => '2026-10-31'],
+        ['plate' => 'T5M-121', 'start' => '2026-12-11'],
+        ['plate' => 'T5M-358', 'start' => '2026-12-01'],
+        ['plate' => 'T5M-358', 'start' => '2026-12-11'],
+        ['plate' => 'T5M-359', 'end' => '2026-11-03'],
+        ['plate' => 'T5M-359', 'start' => '2026-12-11'],
+        ['plate' => 'T5K-099', 'end' => '2026-08-16'],
     ];
 
     /**
@@ -141,6 +174,14 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
         if ($this->option('fix-exigencias-yes')) {
             return $this->fixExigenciasYes($dryRun);
+        }
+
+        if ($this->option('sync-inoperative-dates')) {
+            return $this->syncInoperativeInspectionDates(
+                $dryRun,
+                (bool) $this->option('reattach-packages'),
+                (int) $this->option('sent-by'),
+            );
         }
 
         $shiftToYear = trim((string) $this->option('shift-inspection-years-to'));
@@ -733,6 +774,190 @@ class SeedInoperativePlateInspectionsCommand extends Command
             0,
             'VILLANUEVA',
         );
+    }
+
+    private function syncInoperativeInspectionDates(bool $dryRun, bool $reattachPackages, int $sentBy): int
+    {
+        $expectedByPlate = $this->expectedInspectionDatesByPlate();
+        $rows = [];
+        $movedIds = [];
+        $warnings = [];
+
+        foreach (self::INOPERATIVE_PLATES as $plateRaw) {
+            $plate = mb_strtoupper(trim($plateRaw));
+            $expected = $expectedByPlate[$plate] ?? [];
+
+            if ($expected === []) {
+                $warnings[] = "{$plate}: sin filas en Excel codificado";
+                continue;
+            }
+
+            $checklists = UnitChecklist::query()
+                ->whereRaw('upper(trim(plate_number)) = ?', [$plate])
+                ->orderBy('first_inspected_on')
+                ->orderBy('id')
+                ->get();
+
+            if ($checklists->isEmpty()) {
+                $warnings[] = "{$plate}: sin inspecciones en BD";
+                continue;
+            }
+
+            if ($checklists->count() !== count($expected)) {
+                $warnings[] = "{$plate}: BD {$checklists->count()} inspección(es), Excel ".count($expected).' (se empareja por cercanía)';
+            }
+
+            $pairs = $this->pairChecklistsToExpectedDates($checklists, $expected);
+
+            foreach ($pairs as [$checklist, $target]) {
+                if ($target === null) {
+                    $rows[] = [$plate, (string) $checklist->id, $checklist->first_inspected_on?->format('Y-m-d') ?? '—', '—', 'sin fecha Excel'];
+                    continue;
+                }
+
+                $current = $checklist->first_inspected_on?->format('Y-m-d') ?? '—';
+
+                if ($current === $target) {
+                    $rows[] = [$plate, (string) $checklist->id, $current, $target, 'ok'];
+
+                    continue;
+                }
+
+                $duplicate = UnitChecklist::query()
+                    ->whereKeyNot($checklist->id)
+                    ->whereDate('first_inspected_on', $target)
+                    ->where(function ($query) use ($checklist, $plate): void {
+                        $query->where('unit_id', $checklist->unit_id)
+                            ->orWhereRaw('upper(trim(plate_number)) = ?', [$plate]);
+                    })
+                    ->value('id');
+
+                if ($duplicate !== null) {
+                    $rows[] = [$plate, (string) $checklist->id, $current, $target, "conflicto id {$duplicate}"];
+
+                    continue;
+                }
+
+                if (! $dryRun) {
+                    $this->moveChecklistDate($checklist, $target);
+                }
+
+                $rows[] = [
+                    $plate,
+                    (string) $checklist->id,
+                    $current,
+                    $target,
+                    $dryRun ? 'corregiría' : 'corregida',
+                ];
+                $movedIds[] = (string) $checklist->id;
+            }
+        }
+
+        $this->table(['Placa', 'ID', 'Fecha actual', 'Fecha Excel', 'Estado'], $rows);
+
+        foreach ($warnings as $warning) {
+            $this->warn($warning);
+        }
+
+        $this->line('');
+        $this->info('Referencia rápida (Excel → 1.ª inspección):');
+        foreach ($expectedByPlate as $plate => $dates) {
+            $this->line('  · '.$plate.': '.implode(', ', $dates));
+        }
+
+        if ($dryRun || ! $reattachPackages || $movedIds === []) {
+            return self::SUCCESS;
+        }
+
+        $this->info('Reenviando paquetes tras corregir fechas:');
+
+        return $this->sendPackages(
+            $movedIds,
+            $sentBy,
+            false,
+            true,
+            0,
+            'VILLANUEVA',
+            $this->resolveCoordinatorDonorBatchId('VILLANUEVA'),
+        );
+    }
+
+    /**
+     * @return array<string, list<string>>
+     */
+    private function expectedInspectionDatesByPlate(): array
+    {
+        /** @var array<string, list<string>> $byPlate */
+        $byPlate = [];
+
+        foreach (self::INOPERATIVE_PERIODS as $period) {
+            $plate = mb_strtoupper(trim($period['plate']));
+            $byPlate[$plate][] = $this->inspectionDateForPeriod($period);
+        }
+
+        foreach ($byPlate as $plate => $dates) {
+            sort($dates);
+            $byPlate[$plate] = array_values(array_unique($dates));
+        }
+
+        return $byPlate;
+    }
+
+    /**
+     * @param  array{plate: string, end?: string, start?: string}  $period
+     */
+    private function inspectionDateForPeriod(array $period): string
+    {
+        if (isset($period['end'])) {
+            return self::inspectionOnAfterInoperativeEnd($period['end']);
+        }
+
+        return self::inspectionBeforeInoperativeStart((string) $period['start']);
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, UnitChecklist>  $checklists
+     * @param  list<string>  $expectedDates
+     * @return list<array{0: UnitChecklist, 1: string|null}>
+     */
+    private function pairChecklistsToExpectedDates($checklists, array $expectedDates): array
+    {
+        $checklistList = $checklists->values()->all();
+        $remaining = $expectedDates;
+        $pairs = [];
+
+        if (count($checklistList) === count($expectedDates)) {
+            foreach ($checklistList as $index => $checklist) {
+                $pairs[] = [$checklist, $expectedDates[$index]];
+            }
+
+            return $pairs;
+        }
+
+        foreach ($checklistList as $checklist) {
+            $current = $checklist->first_inspected_on?->format('Y-m-d') ?? '1970-01-01';
+            $bestIdx = null;
+            $bestDist = PHP_INT_MAX;
+
+            foreach ($remaining as $idx => $expected) {
+                $dist = abs(Carbon::parse($current)->diffInDays(Carbon::parse($expected)));
+                if ($dist < $bestDist) {
+                    $bestDist = $dist;
+                    $bestIdx = $idx;
+                }
+            }
+
+            $target = null;
+            if ($bestIdx !== null) {
+                $target = $remaining[$bestIdx];
+                unset($remaining[$bestIdx]);
+                $remaining = array_values($remaining);
+            }
+
+            $pairs[] = [$checklist, $target];
+        }
+
+        return $pairs;
     }
 
     private function shiftInoperativeInspectionYears(
