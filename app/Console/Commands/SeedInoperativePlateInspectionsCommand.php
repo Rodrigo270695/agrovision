@@ -32,6 +32,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--fallback-coordinator-id=0 : Asigna coordinador a la unidad si falta}
                             {--fallback-coordinator-name= : Busca coordinador por nombre (ilike)}
                             {--detach-from-signed-batch : Saca la inspección de un paquete ya firmado y la reenvía}
+                            {--reschedule-after-end : Mueve las 7 inspecciones a fecha de fin + 2 días y reenvía paquetes}
                             {--dry-run : Solo simula, no crea registros}';
 
     protected $description = 'Crea inspecciones en fechas de inoperativo (Excel) con firma SST de Stalin y firma de conductor reutilizada';
@@ -40,13 +41,28 @@ class SeedInoperativePlateInspectionsCommand extends Command
      * @var list<array{plate: string, on: string}>
      */
     private const JOBS = [
-        ['plate' => 'T5M-156', 'on' => '2026-10-25'],
-        ['plate' => 'T5K-362', 'on' => '2026-10-15'],
-        ['plate' => 'T5M-120', 'on' => '2026-10-19'],
-        ['plate' => 'T5M-111', 'on' => '2026-09-15'],
-        ['plate' => 'T5M-111', 'on' => '2026-11-11'],
-        ['plate' => 'T5M-359', 'on' => '2026-11-02'],
-        ['plate' => 'T5K-099', 'on' => '2026-08-05'],
+        ['plate' => 'T5M-156', 'on' => '2026-10-29'],
+        ['plate' => 'T5K-362', 'on' => '2026-11-14'],
+        ['plate' => 'T5M-120', 'on' => '2026-10-24'],
+        ['plate' => 'T5M-111', 'on' => '2026-10-18'],
+        ['plate' => 'T5M-111', 'on' => '2026-11-14'],
+        ['plate' => 'T5M-359', 'on' => '2026-11-05'],
+        ['plate' => 'T5K-099', 'on' => '2026-08-18'],
+    ];
+
+    /**
+     * Fecha de fin del Excel + 2 días. IDs creados en prod.
+     *
+     * @var array<int, array{plate: string, from: string, to: string}>
+     */
+    private const RESCHEDULE = [
+        1412 => ['plate' => 'T5M-156', 'from' => '2026-10-25', 'to' => '2026-10-29'],
+        1413 => ['plate' => 'T5K-362', 'from' => '2026-10-15', 'to' => '2026-11-14'],
+        1414 => ['plate' => 'T5M-120', 'from' => '2026-10-19', 'to' => '2026-10-24'],
+        1415 => ['plate' => 'T5M-111', 'from' => '2026-09-15', 'to' => '2026-10-18'],
+        1416 => ['plate' => 'T5M-111', 'from' => '2026-11-11', 'to' => '2026-11-14'],
+        1417 => ['plate' => 'T5M-359', 'from' => '2026-11-02', 'to' => '2026-11-05'],
+        1418 => ['plate' => 'T5K-099', 'from' => '2026-08-05', 'to' => '2026-08-18'],
     ];
 
     /** Inspecciones creadas en prod (dic 2026) para atajo de paquetes. */
@@ -68,6 +84,11 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
         $inspectorId = (int) $this->option('inspector-id');
         $dryRun = (bool) $this->option('dry-run');
+
+        if ($this->option('reschedule-after-end')) {
+            return $this->rescheduleAfterEnd($dryRun, (int) $this->option('sent-by'));
+        }
+
         $approveIds = array_values(array_filter(array_map(
             'trim',
             explode(',', (string) $this->option('approve-ids')),
@@ -395,6 +416,113 @@ class SeedInoperativePlateInspectionsCommand extends Command
         $snap = ParetoPassThreshold::snapshot($checklist->answers, 'first_value');
 
         return $snap['percent'];
+    }
+
+    private function rescheduleAfterEnd(bool $dryRun, int $sentBy): int
+    {
+        $rows = [];
+        $movedIds = [];
+
+        foreach (self::RESCHEDULE as $id => $plan) {
+            $checklist = UnitChecklist::query()->find($id);
+
+            if ($checklist === null) {
+                $rows[] = [$plan['plate'], $plan['to'], 'no existe', "id {$id}"];
+                continue;
+            }
+
+            $plate = mb_strtoupper(trim((string) $checklist->plate_number));
+            $current = $checklist->first_inspected_on?->format('Y-m-d') ?? '—';
+
+            if ($plate !== $plan['plate']) {
+                $rows[] = [$plate, $current, 'placa distinta', "id {$id}, esperaba {$plan['plate']}"];
+                continue;
+            }
+
+            $duplicate = UnitChecklist::query()
+                ->whereKeyNot($id)
+                ->whereDate('first_inspected_on', $plan['to'])
+                ->where(function ($query) use ($checklist, $plate): void {
+                    $query->where('unit_id', $checklist->unit_id)
+                        ->orWhereRaw('upper(trim(plate_number)) = ?', [$plate]);
+                })
+                ->value('id');
+
+            if ($duplicate !== null) {
+                $rows[] = [$plate, $plan['to'], 'conflicto', "ya existe id {$duplicate}"];
+                continue;
+            }
+
+            if ($current === $plan['to']) {
+                $rows[] = [$plate, $plan['to'], 'ya en fecha', "id {$id}"];
+                $movedIds[] = (string) $id;
+                continue;
+            }
+
+            if (! $dryRun) {
+                $this->moveChecklistDate($checklist, $plan['to']);
+            }
+
+            $rows[] = [$plate, $plan['to'], $dryRun ? 'movería' : 'movida', "id {$id}: {$current} → {$plan['to']}"];
+            $movedIds[] = (string) $id;
+        }
+
+        $this->table(['Placa', 'Nueva fecha', 'Estado', 'Detalle'], $rows);
+
+        if ($movedIds === []) {
+            $this->warn('No hay inspecciones para reprogramar.');
+
+            return self::FAILURE;
+        }
+
+        if ($dryRun) {
+            $this->info('Paquetes que se reenviarían (fecha nueva):');
+            foreach (self::RESCHEDULE as $id => $plan) {
+                if (in_array((string) $id, $movedIds, true)) {
+                    $this->line("  · {$plan['plate']} → {$plan['to']} (id {$id})");
+                }
+            }
+
+            return self::SUCCESS;
+        }
+
+        $this->info('Reenviando paquetes a las fechas nuevas:');
+
+        return $this->sendPackages(
+            $movedIds,
+            $sentBy,
+            false,
+            true,
+            0,
+            'VILLANUEVA',
+        );
+    }
+
+    private function moveChecklistDate(UnitChecklist $checklist, string $date): void
+    {
+        $time = substr((string) ($checklist->first_inspected_time ?: '09:30:00'), 0, 8);
+        $lima = Carbon::parse("{$date} {$time}", 'America/Lima');
+        $oldBatchId = $checklist->inspection_batch_id;
+
+        $checklist->update([
+            'first_inspected_on' => $date,
+            'started_at' => $lima,
+            'first_finished_at' => $checklist->first_finished_at ? $lima : null,
+            'inspection_batch_id' => null,
+        ]);
+
+        UnitChecklistSignature::query()
+            ->where('unit_checklist_id', $checklist->id)
+            ->whereNotNull('signed_at')
+            ->update(['signed_at' => $lima]);
+
+        if ($oldBatchId) {
+            $remaining = UnitChecklist::query()->where('inspection_batch_id', $oldBatchId)->count();
+
+            if ($remaining === 0) {
+                InspectionBatch::query()->whereKey($oldBatchId)->delete();
+            }
+        }
     }
 
     private function findUnit(string $plate): ?Unit
