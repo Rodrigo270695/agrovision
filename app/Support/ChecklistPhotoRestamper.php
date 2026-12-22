@@ -61,39 +61,30 @@ final class ChecklistPhotoRestamper
             $fontSize = max(14, (int) round($width * 0.028));
             $padding = (int) round($fontSize * 0.7);
             $lineHeight = (int) round($fontSize * 1.35);
-            $boxHeight = $padding * 2 + $lineHeight * 2;
-            $boxY = $height - $boxHeight;
+            $textBlockHeight = $padding * 2 + $lineHeight * 2;
 
-            $bar = imagecolorallocatealpha($image, 0, 0, 0, 90);
-            imagefilledrectangle($image, 0, $boxY, $width, $height, $bar);
+            // Al re-sellar, tapar por completo la franja anterior (opaca y un poco más alta).
+            $stripHeight = (int) max($textBlockHeight * 1.25, round($height * 0.12));
+            $stripTop = $height - $stripHeight;
+            $textTop = $height - $textBlockHeight;
+
+            $black = imagecolorallocate($image, 0, 0, 0);
+            imagefilledrectangle($image, 0, $stripTop, $width - 1, $height - 1, $black);
 
             $white = imagecolorallocate($image, 255, 255, 255);
             $font = self::fontPath();
+            $boldFont = self::boldFontPath() ?? $font;
 
-            if ($font !== null && function_exists('imagettftext')) {
-                imagettftext(
-                    $image,
-                    (float) $fontSize,
-                    0,
-                    $padding,
-                    $boxY + $padding + $fontSize,
-                    $white,
-                    $font,
-                    $dateLine,
-                );
-                imagettftext(
-                    $image,
-                    (float) $fontSize,
-                    0,
-                    $padding,
-                    $boxY + $padding + $lineHeight + $fontSize,
-                    $white,
-                    $font,
-                    $gpsLine,
-                );
+            if ($boldFont !== null && function_exists('imagettftext')) {
+                $y1 = self::textBaselineY($boldFont, $fontSize, $dateLine, $textTop + $padding);
+                imagettftext($image, (float) $fontSize, 0, $padding, $y1, $white, $boldFont, $dateLine);
+
+                $regularSize = max(12, $fontSize - 1);
+                $y2 = self::textBaselineY($font, $regularSize, $gpsLine, $textTop + $padding + $lineHeight);
+                imagettftext($image, (float) $regularSize, 0, $padding, $y2, $white, $font, $gpsLine);
             } else {
-                imagestring($image, 5, $padding, $boxY + $padding, $dateLine, $white);
-                imagestring($image, 4, $padding, $boxY + $padding + $lineHeight, $gpsLine, $white);
+                imagestring($image, 5, $padding, $textTop + $padding, $dateLine, $white);
+                imagestring($image, 4, $padding, $textTop + $padding + $lineHeight, $gpsLine, $white);
             }
 
             $ok = imagejpeg($image, $absolutePath, 72);
@@ -109,17 +100,48 @@ final class ChecklistPhotoRestamper
 
     private static function fontPath(): ?string
     {
-        $candidates = [
+        return self::firstExistingFile([
             public_path('fonts/certificates/Roboto-Regular.ttf'),
             base_path('public/fonts/certificates/Roboto-Regular.ttf'),
-        ];
+            storage_path('fonts/roboto_normal_6cb33f171cdd41e8ecabc22de2232f6f.ttf'),
+        ]);
+    }
 
-        foreach ($candidates as $path) {
+    private static function boldFontPath(): ?string
+    {
+        return self::firstExistingFile([
+            storage_path('fonts/roboto_bold_6cb33f171cdd41e8ecabc22de2232f6f.ttf'),
+        ]);
+    }
+
+    /**
+     * @param  list<string>  $paths
+     */
+    private static function firstExistingFile(array $paths): ?string
+    {
+        foreach ($paths as $path) {
             if (is_file($path)) {
                 return $path;
             }
         }
 
         return null;
+    }
+
+    private static function textBaselineY(string $font, int $fontSize, string $text, int $topY): int
+    {
+        if (! function_exists('imagettfbbox')) {
+            return $topY + $fontSize;
+        }
+
+        $box = imagettfbbox((float) $fontSize, 0, $font, $text);
+
+        if ($box === false) {
+            return $topY + $fontSize;
+        }
+
+        $minY = min($box[1], $box[3], $box[5], $box[7]);
+
+        return $topY - (int) $minY;
     }
 }

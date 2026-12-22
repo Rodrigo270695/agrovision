@@ -845,7 +845,12 @@ class SeedInoperativePlateInspectionsCommand extends Command
                 $current = $checklist->first_inspected_on?->format('Y-m-d') ?? '—';
 
                 if ($current === $targetDate) {
-                    $rows[] = [$plate, (string) $checklist->id, $current, 'ya en fecha'];
+                    if ($restampPhotos && ! $dryRun) {
+                        $photoDetail = $this->restampChecklistPhotos($checklist, $targetDate);
+                        $rows[] = [$plate, (string) $checklist->id, $current, 'fecha ok'.$photoDetail];
+                    } else {
+                        $rows[] = [$plate, (string) $checklist->id, $current, 'ya en fecha'];
+                    }
 
                     continue;
                 }
