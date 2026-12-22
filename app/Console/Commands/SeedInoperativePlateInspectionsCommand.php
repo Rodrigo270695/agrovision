@@ -9,7 +9,9 @@ use App\Models\Unit;
 use App\Models\UnitMovement;
 use App\Models\UnitChecklist;
 use App\Models\UnitChecklistAnswer;
+use App\Models\UnitChecklistPhoto;
 use App\Models\UnitChecklistSignature;
+use App\Support\ChecklistPhotoRestamper;
 use App\Models\User;
 use App\Services\ParetoChecklistSync;
 use App\Services\PushNotificationService;
@@ -50,6 +52,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--backfill-coordinator-signatures : Paquete firmado Villanueva (misma firma) en todas las inspecciones inoperativo}
                             {--set-first-inspected-on= : Fija fecha 1.ª inspección (con --plates; no toca fotos)}
                             {--from-first-inspected-on= : Solo registros con esta fecha actual (YYYY-MM-DD)}
+                            {--restamp-photos : Con --set-first-inspected-on, actualiza captured_at y sello en la imagen}
                             {--dry-run : Solo simula, no crea registros}';
 
     protected $description = 'Crea inspecciones en fechas de inoperativo (Excel) con firma SST de Stalin y firma de conductor reutilizada';
@@ -205,6 +208,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
                 trim((string) $this->option('from-first-inspected-on')),
                 $dryRun,
                 (bool) $this->option('reattach-packages'),
+                (bool) $this->option('restamp-photos'),
                 (int) $this->option('sent-by'),
             );
         }
@@ -788,6 +792,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
         string $onlyFromDate,
         bool $dryRun,
         bool $reattachPackages,
+        bool $restampPhotos,
         int $sentBy,
     ): int {
         try {
@@ -860,22 +865,36 @@ class SeedInoperativePlateInspectionsCommand extends Command
                     continue;
                 }
 
+                $photoDetail = '';
+
                 if (! $dryRun) {
                     $this->moveChecklistDate($checklist, $targetDate);
+
+                    if ($restampPhotos) {
+                        $photoDetail = $this->restampChecklistPhotos($checklist->fresh(), $targetDate);
+                    }
+                } elseif ($restampPhotos) {
+                    $count = UnitChecklistPhoto::query()
+                        ->where('unit_checklist_id', $checklist->id)
+                        ->count();
+                    $photoDetail = $count > 0 ? ", {$count} foto(s) se resellarían" : ', sin fotos';
                 }
 
                 $rows[] = [
                     $plate,
                     (string) $checklist->id,
                     $current,
-                    $dryRun ? "→ {$targetDate}" : "→ {$targetDate} ok",
+                    ($dryRun ? "→ {$targetDate}" : "→ {$targetDate} ok").$photoDetail,
                 ];
                 $movedIds[] = (string) $checklist->id;
             }
         }
 
         $this->table(['Placa', 'ID', 'Fecha anterior', 'Resultado'], $rows);
-        $this->line('Las fotos (captured_at y sello en imagen) no se modifican.');
+
+        if (! $restampPhotos) {
+            $this->line('Las fotos no se modifican (usa --restamp-photos para captured_at y sello en imagen).');
+        }
 
         if ($dryRun || ! $reattachPackages || $movedIds === []) {
             return self::SUCCESS;
@@ -892,6 +911,42 @@ class SeedInoperativePlateInspectionsCommand extends Command
             'VILLANUEVA',
             $this->coordinatorDonorBatchIdForBackfill('VILLANUEVA'),
         );
+    }
+
+    private function restampChecklistPhotos(UnitChecklist $checklist, string $targetDate): string
+    {
+        $photos = UnitChecklistPhoto::query()
+            ->where('unit_checklist_id', $checklist->id)
+            ->orderBy('id')
+            ->get();
+
+        if ($photos->isEmpty()) {
+            return ', sin fotos';
+        }
+
+        $defaultTime = substr((string) ($checklist->first_inspected_time ?: '09:30:00'), 0, 8);
+        $restamped = 0;
+
+        foreach ($photos as $photo) {
+            $time = $photo->captured_at?->timezone(config('app.timezone'))->format('H:i:s') ?? $defaultTime;
+            $lima = Carbon::parse("{$targetDate} {$time}", config('app.timezone', 'America/Lima'));
+            $absolute = Storage::disk($photo->disk)->path($photo->path);
+
+            if (! ChecklistPhotoRestamper::restamp(
+                $absolute,
+                $lima,
+                $photo->latitude !== null ? (float) $photo->latitude : null,
+                $photo->longitude !== null ? (float) $photo->longitude : null,
+                $photo->accuracy !== null ? (float) $photo->accuracy : null,
+            )) {
+                continue;
+            }
+
+            $photo->update(['captured_at' => $lima]);
+            $restamped++;
+        }
+
+        return ", fotos reselladas: {$restamped}/{$photos->count()}";
     }
 
     private function backfillCoordinatorBatchSignatures(bool $dryRun, int $sentBy): int
