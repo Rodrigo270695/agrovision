@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Models\ChecklistItem;
 use App\Models\InspectionBatch;
 use App\Models\Tenant;
 use App\Models\Unit;
@@ -35,6 +36,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--reschedule-after-end : Mueve las 7 inspecciones a fecha de fin + 2 días y reenvía paquetes}
                             {--create-before-start : Crea inspecciones sin fecha fin: 2 días antes del inicio (lun–vie)}
                             {--send-after-create : Tras --create-before-start, envía paquetes al coordinador}
+                            {--fix-exigencias-yes : En todas las inspecciones de placas inoperativo (Excel), ítems exigencias 1–4 en SÍ}
                             {--dry-run : Solo simula, no crea registros}';
 
     protected $description = 'Crea inspecciones en fechas de inoperativo (Excel) con firma SST de Stalin y firma de conductor reutilizada';
@@ -82,6 +84,37 @@ class SeedInoperativePlateInspectionsCommand extends Command
         ['plate' => 'T5K-088', 'start' => '2025-02-17'],
     ];
 
+    /**
+     * Placas del Excel inoperativo (único por unidad).
+     *
+     * @var list<string>
+     */
+    private const INOPERATIVE_PLATES = [
+        'T5K-078',
+        'T5M-156',
+        'T5K-362',
+        'T5M-120',
+        'T5K-098',
+        'T5K-311',
+        'T5K-088',
+        'T5M-111',
+        'T5M-105',
+        'T5M-121',
+        'T5M-358',
+        'T5M-359',
+        'T5K-099',
+    ];
+
+    /**
+     * @var list<string>
+     */
+    private const EXIGENCIAS_LABEL_PREFIXES = [
+        'Tarjeta de propiedad',
+        'SOAT vigente',
+        'SCTR vigente',
+        'Revisión técnica vigente',
+    ];
+
     public function handle(): int
     {
         $tenantId = (string) $this->option('tenant');
@@ -98,6 +131,10 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
         $inspectorId = (int) $this->option('inspector-id');
         $dryRun = (bool) $this->option('dry-run');
+
+        if ($this->option('fix-exigencias-yes')) {
+            return $this->fixExigenciasYes($dryRun);
+        }
 
         if ($this->option('reschedule-after-end')) {
             return $this->rescheduleAfterEnd($dryRun, (int) $this->option('sent-by'));
@@ -402,6 +439,129 @@ class SeedInoperativePlateInspectionsCommand extends Command
         $this->info("Listo. Aprobadas: {$done} / ".count($ids));
 
         return self::SUCCESS;
+    }
+
+    private function fixExigenciasYes(bool $dryRun): int
+    {
+        $normalizedPlates = array_map(
+            static fn (string $plate): string => strtoupper(trim($plate)),
+            self::INOPERATIVE_PLATES,
+        );
+
+        $checklists = UnitChecklist::query()
+            ->where(function ($query) use ($normalizedPlates): void {
+                foreach ($normalizedPlates as $plate) {
+                    $query->orWhereRaw('upper(trim(plate_number)) = ?', [$plate]);
+                }
+            })
+            ->with(['answers.item'])
+            ->orderBy('id')
+            ->get();
+
+        if ($checklists->isEmpty()) {
+            $this->warn('No hay inspecciones para las placas del Excel inoperativo.');
+
+            return self::SUCCESS;
+        }
+
+        $rows = [];
+        $answersFixed = 0;
+
+        foreach ($checklists as $checklist) {
+            $changedOnChecklist = 0;
+
+            foreach ($checklist->answers as $answer) {
+                $item = $answer->item;
+                if ($item === null || ! $this->isExigenciaRootItem($item)) {
+                    continue;
+                }
+
+                $updates = [];
+                $observations = $answer->observations;
+
+                if ($item->resolvedCheckType() === ParetoCheckTypes::EXPIRY) {
+                    $observations = filled($observations)
+                        ? $observations
+                        : $this->defaultExpiryObservationForChecklist($checklist);
+                }
+
+                if (! $this->isAnswerYes($answer->first_value)) {
+                    $updates['first_value'] = 'yes';
+                }
+
+                if (filled($answer->second_value) && ! $this->isAnswerYes($answer->second_value)) {
+                    $updates['second_value'] = 'yes';
+                }
+
+                if ($item->resolvedCheckType() === ParetoCheckTypes::EXPIRY && ! filled($answer->observations) && filled($observations)) {
+                    $updates['observations'] = $observations;
+                }
+
+                if ($updates === []) {
+                    continue;
+                }
+
+                $changedOnChecklist++;
+                $answersFixed++;
+
+                if ($dryRun) {
+                    continue;
+                }
+
+                $answer->update($updates);
+            }
+
+            $detail = $dryRun
+                ? "{$changedOnChecklist} respuesta(s) a corregir"
+                : "{$changedOnChecklist} corregida(s)";
+
+            if ($changedOnChecklist > 0) {
+                $snap = ParetoPassThreshold::snapshot(
+                    $dryRun ? $checklist->answers : $checklist->fresh(['answers.item'])->answers,
+                    'first_value',
+                );
+                $detail .= ", pareto {$snap['percent']}%";
+            }
+
+            $rows[] = [
+                $checklist->plate_number ?? '—',
+                $checklist->first_inspected_on?->format('Y-m-d') ?? '—',
+                (string) $checklist->id,
+                $detail,
+            ];
+        }
+
+        $this->table(['Placa', 'Fecha 1ra', 'ID', 'Detalle'], $rows);
+        $this->info("Inspecciones: {$checklists->count()}. Respuestas exigencias corregidas: {$answersFixed}".($dryRun ? ' (simulación)' : ''));
+
+        return self::SUCCESS;
+    }
+
+    private function isExigenciaRootItem(ChecklistItem $item): bool
+    {
+        if ($item->parent_id !== null) {
+            return false;
+        }
+
+        foreach (self::EXIGENCIAS_LABEL_PREFIXES as $prefix) {
+            if (str_starts_with($item->label, $prefix)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function isAnswerYes(?string $value): bool
+    {
+        return strtolower(trim((string) $value)) === 'yes';
+    }
+
+    private function defaultExpiryObservationForChecklist(UnitChecklist $checklist): string
+    {
+        $base = $checklist->first_inspected_on?->copy() ?? now('America/Lima');
+
+        return $base->addYear()->format('d/m/Y');
     }
 
     private function limaForChecklist(UnitChecklist $checklist): Carbon
