@@ -35,6 +35,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--detach-from-signed-batch : Saca la inspección de un paquete ya firmado y la reenvía}
                             {--reschedule-after-end : Mueve las 7 inspecciones a fecha de fin + 2 días y reenvía paquetes}
                             {--create-before-start : Crea inspecciones sin fecha fin: 2 días antes del inicio (lun–vie)}
+                            {--plates= : Solo estas placas (coma), ej. T5K-088 con --create-before-start}
                             {--send-after-create : Tras --create-before-start, envía paquetes al coordinador}
                             {--fix-exigencias-yes : En todas las inspecciones de placas inoperativo (Excel), ítems exigencias 1–4 en SÍ}
                             {--dry-run : Solo simula, no crea registros}';
@@ -779,7 +780,18 @@ class SeedInoperativePlateInspectionsCommand extends Command
             return self::FAILURE;
         }
 
-        $jobs = $this->inoperativeStartOnlyJobs();
+        $onlyPlates = $this->parsePlatesOption();
+        $jobs = $this->inoperativeStartOnlyJobs($onlyPlates);
+
+        if ($jobs === []) {
+            $hint = $onlyPlates !== null
+                ? ' Placas pedidas: '.implode(', ', $onlyPlates).'.'
+                : '';
+            $this->error('Ninguna fila «sigue inoperativa» coincide.'.$hint);
+
+            return self::FAILURE;
+        }
+
         $previewRows = [];
 
         foreach ($jobs as $job) {
@@ -853,13 +865,20 @@ class SeedInoperativePlateInspectionsCommand extends Command
     }
 
     /**
+     * @param  list<string>|null  $onlyPlates
      * @return list<array{plate: string, on: string}>
      */
-    private function inoperativeStartOnlyJobs(): array
+    private function inoperativeStartOnlyJobs(?array $onlyPlates = null): array
     {
         $jobs = [];
 
         foreach (self::INOPERATIVE_START_ONLY as $row) {
+            $plate = mb_strtoupper(trim($row['plate']));
+
+            if ($onlyPlates !== null && ! in_array($plate, $onlyPlates, true)) {
+                continue;
+            }
+
             $jobs[] = [
                 'plate' => $row['plate'],
                 'on' => self::inspectionBeforeInoperativeStart($row['start']),
@@ -867,6 +886,23 @@ class SeedInoperativePlateInspectionsCommand extends Command
         }
 
         return $jobs;
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    private function parsePlatesOption(): ?array
+    {
+        $raw = trim((string) $this->option('plates'));
+
+        if ($raw === '') {
+            return null;
+        }
+
+        return array_values(array_unique(array_filter(array_map(
+            static fn (string $part): string => mb_strtoupper(trim($part)),
+            explode(',', $raw),
+        ))));
     }
 
     /**
