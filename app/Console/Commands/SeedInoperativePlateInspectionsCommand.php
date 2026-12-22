@@ -33,6 +33,8 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--fallback-coordinator-name= : Busca coordinador por nombre (ilike)}
                             {--detach-from-signed-batch : Saca la inspección de un paquete ya firmado y la reenvía}
                             {--reschedule-after-end : Mueve las 7 inspecciones a fecha de fin + 2 días y reenvía paquetes}
+                            {--create-before-start : Crea inspecciones sin fecha fin: 2 días antes del inicio (lun–vie)}
+                            {--send-after-create : Tras --create-before-start, envía paquetes al coordinador}
                             {--dry-run : Solo simula, no crea registros}';
 
     protected $description = 'Crea inspecciones en fechas de inoperativo (Excel) con firma SST de Stalin y firma de conductor reutilizada';
@@ -70,6 +72,16 @@ class SeedInoperativePlateInspectionsCommand extends Command
     /** Inspecciones creadas en prod (dic 2026) para atajo de paquetes. */
     private const DEFAULT_PACKAGE_IDS = [1412, 1413, 1414, 1415, 1416, 1417, 1418];
 
+    /**
+     * Sigue inoperativa (sin fin): inspección 2 días antes del inicio; sin sáb/dom.
+     *
+     * @var list<array{plate: string, start: string}>
+     */
+    private const INOPERATIVE_START_ONLY = [
+        ['plate' => 'T5K-311', 'start' => '2026-10-16'],
+        ['plate' => 'T5K-088', 'start' => '2025-02-17'],
+    ];
+
     public function handle(): int
     {
         $tenantId = (string) $this->option('tenant');
@@ -89,6 +101,15 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
         if ($this->option('reschedule-after-end')) {
             return $this->rescheduleAfterEnd($dryRun, (int) $this->option('sent-by'));
+        }
+
+        if ($this->option('create-before-start')) {
+            return $this->createBeforeStartPlates(
+                $inspectorId,
+                $dryRun,
+                (int) $this->option('sent-by'),
+                (bool) $this->option('send-after-create'),
+            );
         }
 
         $approveIds = array_values(array_filter(array_map(
@@ -548,6 +569,122 @@ class SeedInoperativePlateInspectionsCommand extends Command
         }
 
         return $date->toDateString();
+    }
+
+    /**
+     * Dos días antes del inicio; si cae fin de semana, el viernes anterior (o día hábil previo).
+     */
+    private static function inspectionBeforeInoperativeStart(string $startDate): string
+    {
+        $date = Carbon::parse($startDate)->subDays(2);
+
+        while ($date->isWeekend()) {
+            $date->subDay();
+        }
+
+        return $date->toDateString();
+    }
+
+    private function createBeforeStartPlates(
+        int $inspectorId,
+        bool $dryRun,
+        int $sentBy,
+        bool $sendAfterCreate,
+    ): int {
+        if ($inspectorId > 0 && ! User::query()->whereKey($inspectorId)->exists()) {
+            $this->error("No existe el usuario inspector id={$inspectorId}.");
+
+            return self::FAILURE;
+        }
+
+        $jobs = $this->inoperativeStartOnlyJobs();
+        $previewRows = [];
+
+        foreach ($jobs as $job) {
+            $startRow = collect(self::INOPERATIVE_START_ONLY)->first(
+                fn (array $row) => $row['plate'] === $job['plate']
+                    && self::inspectionBeforeInoperativeStart($row['start']) === $job['on'],
+            );
+            $start = $startRow['start'] ?? '—';
+            $previewRows[] = [$job['plate'], $start, $job['on']];
+        }
+
+        $this->info('Inspección = inicio − 2 días (ajustada a lun–vie):');
+        $this->table(['Placa', 'Inicio inoperativo', 'Fecha inspección'], $previewRows);
+
+        if ($dryRun) {
+            foreach ($jobs as $job) {
+                $this->line("  · {$job['plate']} → {$job['on']}");
+            }
+
+            return self::SUCCESS;
+        }
+
+        $stalinSig = $this->resolveStalinSignature($inspectorId);
+        $driverSig = UnitChecklistSignature::query()
+            ->where('slot', 'driver')
+            ->where('inspection_pass', 'first')
+            ->whereNotNull('signature_path')
+            ->latest('id')
+            ->first();
+
+        if ($driverSig === null || ! filled($driverSig->signature_path)) {
+            $this->error('No hay firma de conductor guardada en el tenant.');
+
+            return self::FAILURE;
+        }
+
+        $rows = [];
+        $createdIds = [];
+
+        DB::transaction(function () use ($jobs, $inspectorId, $stalinSig, $driverSig, &$rows, &$createdIds): void {
+            foreach ($jobs as $job) {
+                $result = $this->runJob($job, $inspectorId, $stalinSig, $driverSig);
+                $rows[] = $result;
+                if (($result[2] ?? '') === 'creada' && preg_match('/id (\d+)/', (string) ($result[3] ?? ''), $match)) {
+                    $createdIds[] = $match[1];
+                }
+            }
+        });
+
+        $this->table(['Placa', 'Fecha', 'Resultado', 'Detalle'], $rows);
+
+        if ($sendAfterCreate && $createdIds !== []) {
+            $this->info('Enviando paquetes de las inspecciones creadas:');
+
+            return $this->sendPackages(
+                $createdIds,
+                $sentBy,
+                false,
+                true,
+                0,
+                'VILLANUEVA',
+            );
+        }
+
+        if ($createdIds !== []) {
+            $this->line('IDs creados: '.implode(', ', $createdIds));
+            $this->line('Paquete: --send-package-ids='.implode(',', $createdIds).' --fallback-coordinator-name=VILLANUEVA --sent-by='.$sentBy);
+        }
+
+        return self::SUCCESS;
+    }
+
+    /**
+     * @return list<array{plate: string, on: string}>
+     */
+    private function inoperativeStartOnlyJobs(): array
+    {
+        $jobs = [];
+
+        foreach (self::INOPERATIVE_START_ONLY as $row) {
+            $jobs[] = [
+                'plate' => $row['plate'],
+                'on' => self::inspectionBeforeInoperativeStart($row['start']),
+            ];
+        }
+
+        return $jobs;
     }
 
     /**
