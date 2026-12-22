@@ -36,7 +36,10 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--reschedule-after-end : Mueve las 7 inspecciones a fecha de fin + 2 días y reenvía paquetes}
                             {--create-before-start : Crea inspecciones sin fecha fin: 2 días antes del inicio (lun–vie)}
                             {--plates= : Solo estas placas (coma), ej. T5K-088 con --create-before-start}
+                            {--clone-unit-from-plate= : Si la placa no tiene unidad en BD, usa la de esta placa}
                             {--send-after-create : Tras --create-before-start, envía paquetes al coordinador}
+                            {--sign-coordinator-from-latest-batch : Copia firma de coordinador del último paquete firmado (con envío)}
+                            {--copy-coordinator-signature-from-batch= : ID de paquete firmado o «latest» para copiar firma}
                             {--fix-exigencias-yes : En todas las inspecciones de placas inoperativo (Excel), ítems exigencias 1–4 en SÍ}
                             {--dry-run : Solo simula, no crea registros}';
 
@@ -279,10 +282,10 @@ class SeedInoperativePlateInspectionsCommand extends Command
     {
         $plate = mb_strtoupper(trim($job['plate']));
         $date = $job['on'];
-        $unit = $this->findUnit($plate);
+        $unit = $this->resolveUnitForPlate($plate, $unitNote);
 
         if ($unit === null) {
-            return [$plate, $date, 'sin unidad', '—'];
+            return [$plate, $date, 'sin unidad', 'prueba --clone-unit-from-plate= o revisa placa en units'];
         }
 
         if ($this->existingOnDate($unit, $plate, $date) !== null) {
@@ -295,7 +298,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
             return [$plate, $date, 'sin plantilla', (string) $unit->vehicle_type];
         }
 
-        return [$plate, $date, 'crearía', "unit #{$unit->id}, inspector #{$inspectorId}"];
+        return [$plate, $date, 'crearía', "unit #{$unit->id}, inspector #{$inspectorId}".($unitNote !== '' ? ", {$unitNote}" : '')];
     }
 
     /**
@@ -310,10 +313,10 @@ class SeedInoperativePlateInspectionsCommand extends Command
     ): array {
         $plate = mb_strtoupper(trim($job['plate']));
         $date = $job['on'];
-        $unit = $this->findUnit($plate);
+        $unit = $this->resolveUnitForPlate($plate, $unitNote);
 
         if ($unit === null) {
-            return [$plate, $date, 'sin unidad', '—'];
+            return [$plate, $date, 'sin unidad', 'prueba --clone-unit-from-plate='];
         }
 
         $existing = $this->existingOnDate($unit, $plate, $date);
@@ -336,7 +339,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
             'period_id' => $unit->period_id,
             'template_id' => $template->id,
             'created_by' => $createdBy,
-            'plate_number' => $unit->plate_number ?: $unit->correlative,
+            'plate_number' => $plate,
             'driver_name' => $unit->driver_name,
             'provider' => $unit->provider,
             'transport_company' => $unit->provider,
@@ -394,7 +397,9 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
         $percent = $this->approveFirstPass($checklist->fresh(['answers.item']), $lima);
 
-        return [$plate, $date, 'creada', "id {$checklist->id}, aprobada {$percent}%"];
+        $extra = $unitNote !== '' ? ", {$unitNote}" : '';
+
+        return [$plate, $date, 'creada', "id {$checklist->id}, aprobada {$percent}%{$extra}"];
     }
 
     /**
@@ -853,6 +858,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
                 true,
                 0,
                 'VILLANUEVA',
+                $this->resolveCoordinatorDonorBatchId('VILLANUEVA'),
             );
         }
 
@@ -922,16 +928,128 @@ class SeedInoperativePlateInspectionsCommand extends Command
         return $jobs;
     }
 
+    private function plateCompact(string $plate): string
+    {
+        return strtoupper((string) preg_replace('/[^A-Za-z0-9]/', '', $plate));
+    }
+
+    private function resolveUnitForPlate(string $plate, ?string &$sourceNote = null): ?Unit
+    {
+        $sourceNote = '';
+        $plate = mb_strtoupper(trim($plate));
+        $unit = $this->findUnit($plate);
+
+        if ($unit !== null) {
+            return $unit;
+        }
+
+        $clonePlate = mb_strtoupper(trim((string) $this->option('clone-unit-from-plate')));
+
+        if ($clonePlate !== '') {
+            $unit = $this->findUnit($clonePlate);
+
+            if ($unit !== null) {
+                $sourceNote = "unidad prestada de {$clonePlate}";
+
+                return $unit;
+            }
+        }
+
+        $unit = $this->findUnitFromChecklistHistory($plate);
+
+        if ($unit !== null) {
+            $sourceNote = 'unidad desde inspección previa de la placa';
+
+            return $unit;
+        }
+
+        return null;
+    }
+
     private function findUnit(string $plate): ?Unit
     {
-        return Unit::query()
-            ->whereRaw('upper(trim(plate_number)) = ?', [$plate])
+        $plate = mb_strtoupper(trim($plate));
+        $compact = $this->plateCompact($plate);
+
+        $scoped = Unit::query()->where(function ($query) use ($plate, $compact): void {
+            $query->whereRaw('upper(trim(plate_number)) = ?', [$plate])
+                ->orWhereRaw("regexp_replace(upper(trim(plate_number)), '[^A-Z0-9]', '', 'g') = ?", [$compact])
+                ->orWhereRaw('upper(trim(correlative)) = ?', [$plate])
+                ->orWhereRaw("regexp_replace(upper(trim(correlative)), '[^A-Z0-9]', '', 'g') = ?", [$compact]);
+        });
+
+        return (clone $scoped)
             ->whereHas('period', fn ($query) => $query->where('status', 'active'))
+            ->orderByDesc('id')
             ->first()
-            ?? Unit::query()
-                ->whereRaw('upper(trim(plate_number)) = ?', [$plate])
-                ->orderByDesc('id')
-                ->first();
+            ?? (clone $scoped)->orderByDesc('id')->first();
+    }
+
+    private function findUnitFromChecklistHistory(string $plate): ?Unit
+    {
+        $plate = mb_strtoupper(trim($plate));
+        $compact = $this->plateCompact($plate);
+
+        $unitId = UnitChecklist::query()
+            ->whereNotNull('unit_id')
+            ->where(function ($query) use ($plate, $compact): void {
+                $query->whereRaw('upper(trim(plate_number)) = ?', [$plate])
+                    ->orWhereRaw("regexp_replace(upper(trim(plate_number)), '[^A-Z0-9]', '', 'g') = ?", [$compact]);
+            })
+            ->orderByDesc('id')
+            ->value('unit_id');
+
+        if ($unitId === null) {
+            return null;
+        }
+
+        return Unit::query()->find((int) $unitId);
+    }
+
+    private function resolveCoordinatorDonorBatchId(string $defaultCoordinatorName = ''): ?int
+    {
+        $useLatest = (bool) $this->option('sign-coordinator-from-latest-batch');
+        $raw = trim((string) $this->option('copy-coordinator-signature-from-batch'));
+
+        if (! $useLatest && $raw === '') {
+            return null;
+        }
+
+        if ($raw !== '' && $raw !== 'latest' && ctype_digit($raw)) {
+            return (int) $raw;
+        }
+
+        $name = trim((string) $this->option('fallback-coordinator-name'));
+
+        if ($name === '') {
+            $name = $defaultCoordinatorName;
+        }
+
+        $query = InspectionBatch::query()
+            ->where('status', InspectionBatch::STATUS_SIGNED)
+            ->whereNotNull('signature_path');
+
+        if ($name !== '') {
+            $query->whereHas('coordinator', fn ($q) => $q->where('name', 'ilike', '%'.$name.'%'));
+        }
+
+        $batch = $query->latest('signed_at')->latest('id')->first();
+
+        return $batch?->id;
+    }
+
+    private function applyDonorCoordinatorSignature(InspectionBatch $batch, InspectionBatch $donor): void
+    {
+        if (! filled($donor->signature_path)) {
+            return;
+        }
+
+        $batch->update([
+            'status' => InspectionBatch::STATUS_SIGNED,
+            'signer_name' => $donor->signer_name,
+            'signature_path' => $donor->signature_path,
+            'signed_at' => $donor->signed_at ?? now(),
+        ]);
     }
 
     private function existingOnDate(Unit $unit, string $plate, string $date): ?int
@@ -960,6 +1078,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
         bool $detachFromSignedBatch,
         int $fallbackCoordinatorId,
         string $fallbackCoordinatorName,
+        ?int $copyCoordinatorSignatureFromBatchId = null,
     ): int {
         if ($sentBy > 0 && ! User::query()->whereKey($sentBy)->exists()) {
             $this->error("No existe el usuario sent-by id={$sentBy}.");
@@ -1051,6 +1170,10 @@ class SeedInoperativePlateInspectionsCommand extends Command
             return self::FAILURE;
         }
 
+        $donorBatch = $copyCoordinatorSignatureFromBatchId !== null
+            ? InspectionBatch::query()->find($copyCoordinatorSignatureFromBatchId)
+            : null;
+
         if ($dryRun) {
             $this->table(['Placa', 'Fecha', 'Coordinador', 'Estado', 'Detalle'], $rows);
             $this->info('Paquetes que se crearían / actualizarían:');
@@ -1058,6 +1181,12 @@ class SeedInoperativePlateInspectionsCommand extends Command
             foreach ($groups as $group) {
                 $count = count($group['checklist_ids']);
                 $this->line("  · {$group['date']} → {$group['coordinator_name']} ({$count} inspección/es)");
+            }
+
+            if ($donorBatch !== null && filled($donorBatch->signature_path)) {
+                $this->line("  · Copiaría firma coordinador del paquete #{$donorBatch->id} ({$donorBatch->signer_name})");
+            } elseif ($copyCoordinatorSignatureFromBatchId !== null) {
+                $this->warn("Paquete donante #{$copyCoordinatorSignatureFromBatchId} sin firma o no existe.");
             }
 
             return self::SUCCESS;
@@ -1116,6 +1245,25 @@ class SeedInoperativePlateInspectionsCommand extends Command
                 $batches[] = $batch;
             }
         });
+
+        if ($donorBatch !== null && $batches !== [] && filled($donorBatch->signature_path)) {
+            $signedBatchIds = [];
+
+            foreach ($batches as $batch) {
+                $fresh = $batch->fresh();
+
+                if ($fresh !== null) {
+                    $this->applyDonorCoordinatorSignature($fresh, $donorBatch);
+                    $signedBatchIds[] = (int) $fresh->id;
+                }
+            }
+
+            if ($signedBatchIds !== []) {
+                $this->info('Firma de coordinador copiada del paquete #'.$donorBatch->id.' → paquete(s) '.implode(', ', $signedBatchIds).' (firmado).');
+            }
+        } elseif ($copyCoordinatorSignatureFromBatchId !== null) {
+            $this->warn("No se copió firma: paquete donante #{$copyCoordinatorSignatureFromBatchId} sin imagen o inexistente.");
+        }
 
         $push = app(PushNotificationService::class);
 
