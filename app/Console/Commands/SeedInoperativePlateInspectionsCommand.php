@@ -511,17 +511,39 @@ class SeedInoperativePlateInspectionsCommand extends Command
                 $answer->update($updates);
             }
 
-            $detail = $dryRun
-                ? "{$changedOnChecklist} respuesta(s) a corregir"
-                : "{$changedOnChecklist} corregida(s)";
+            $working = ($changedOnChecklist > 0 && ! $dryRun)
+                ? $checklist->fresh(['answers.item'])
+                : $checklist;
 
+            $snap = ParetoPassThreshold::snapshot($working->answers, 'first_value');
+            $viewLabel = ParetoPassThreshold::displayLabel(
+                $working->first_result,
+                $snap['percent'],
+                $snap['has_no'],
+            );
+
+            $parts = [];
             if ($changedOnChecklist > 0) {
-                $snap = ParetoPassThreshold::snapshot(
-                    $dryRun ? $checklist->answers : $checklist->fresh(['answers.item'])->answers,
-                    'first_value',
-                );
-                $detail .= ", pareto {$snap['percent']}%";
+                $parts[] = $dryRun
+                    ? "{$changedOnChecklist} exigencia(s) a corregir"
+                    : "{$changedOnChecklist} exigencia(s) corregida(s)";
             }
+
+            $parts[] = "{$snap['percent']}% · {$viewLabel}";
+
+            if ($working->first_finished_at !== null) {
+                $newStored = ParetoPassThreshold::passes($snap['percent']) ? 'approved' : 'rejected';
+                if ($working->first_result !== $newStored) {
+                    if ($dryRun) {
+                        $parts[] = "1ra pasaría a «{$newStored}»";
+                    } else {
+                        $working->update(['first_result' => $newStored]);
+                        $parts[] = "1ra → «{$newStored}»";
+                    }
+                }
+            }
+
+            $detail = implode(', ', $parts);
 
             $rows[] = [
                 $checklist->plate_number ?? '—',

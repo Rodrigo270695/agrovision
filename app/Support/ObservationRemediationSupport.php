@@ -88,19 +88,7 @@ final class ObservationRemediationSupport
 
     public static function effectiveGrade(?string $storedResult, float $percent, bool $hasNo): string
     {
-        if ($storedResult === 'rejected') {
-            return 'rejected';
-        }
-
-        if ($storedResult === 'approved_notes') {
-            return 'approved_notes';
-        }
-
-        if ($storedResult !== 'approved') {
-            return 'pending';
-        }
-
-        return ParetoPassThreshold::grade($percent, $hasNo);
+        return ParetoPassThreshold::effectiveGrade($storedResult, $percent, $hasNo);
     }
 
     public static function isRemediableGrade(string $grade): bool

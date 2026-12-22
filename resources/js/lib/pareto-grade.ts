@@ -26,21 +26,31 @@ export function inspectionGrade(
     percent?: number | null,
     hasNo?: boolean | null,
 ): InspectionGrade {
+    if (percent != null) {
+        if (percent < PARETO_PASS_THRESHOLD) {
+            return 'rejected';
+        }
+
+        if (
+            result !== 'approved' &&
+            result !== 'rejected' &&
+            result !== 'approved_notes'
+        ) {
+            return 'pending';
+        }
+
+        return paretoBand(percent, hasNo);
+    }
+
     if (result === 'rejected') {
         return 'rejected';
     }
 
-    if (result !== 'approved') {
+    if (result !== 'approved' && result !== 'approved_notes') {
         return 'pending';
     }
 
-    if (percent == null) {
-        return hasNo ? 'approved_notes' : 'approved';
-    }
-
-    return paretoBand(percent, hasNo) === 'approved'
-        ? 'approved'
-        : 'approved_notes';
+    return hasNo ? 'approved_notes' : 'approved';
 }
 
 export function inspectionGradeLabel(grade: InspectionGrade): string {

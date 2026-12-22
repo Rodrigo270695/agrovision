@@ -64,25 +64,31 @@ final class ParetoPassThreshold
     }
 
     /**
-     * Vista: el resultado guardado manda (approved ≥ 85), el Pareto pinta ámbar o verde.
+     * Vista: bajo 85% desaprobado; desde 85% el Pareto define ámbar (c/ obs.) o verde (100% sin NO).
      */
     public static function displayGrade(?string $storedResult, float $percent, bool $hasNo = false): string
     {
-        if ($storedResult === 'rejected') {
-            return 'rejected';
-        }
-
-        if ($storedResult !== 'approved') {
-            return 'pending';
-        }
-
-        return self::grade($percent, $hasNo) === 'approved'
-            ? 'approved'
-            : 'approved_notes';
+        return self::effectiveGrade($storedResult, $percent, $hasNo);
     }
 
     /**
-     * Resultado efectivo en el consolidado: bajo el umbral siempre es desaprobado.
+     * @return pending|rejected|approved_notes|approved
+     */
+    public static function effectiveGrade(?string $storedResult, float $percent, bool $hasNo = false): string
+    {
+        if (! self::passes($percent)) {
+            return 'rejected';
+        }
+
+        if (! in_array($storedResult, ['approved', 'rejected', 'approved_notes'], true)) {
+            return 'pending';
+        }
+
+        return self::grade($percent, $hasNo);
+    }
+
+    /**
+     * Resultado almacenado efectivo: ≥ 85% cuenta como aprobada (el matiz va en grade()).
      */
     public static function resolveResult(float $scoredPercent, ?string $storedResult): ?string
     {
@@ -90,7 +96,11 @@ final class ParetoPassThreshold
             return 'rejected';
         }
 
-        return $storedResult;
+        if (! in_array($storedResult, ['approved', 'rejected'], true)) {
+            return $storedResult;
+        }
+
+        return 'approved';
     }
 
     public static function displayLabel(?string $storedResult, float $percent, bool $hasNo = false): string
