@@ -47,6 +47,7 @@ class SeedInoperativePlateInspectionsCommand extends Command
                             {--reattach-packages : Tras mover fechas, reenvía paquetes (VILLANUEVA)}
                             {--sync-inoperative-dates : Alinea first_inspected_on al Excel (misma fecha en listado y PDF)}
                             {--backfill-pass-signatures : Copia firma SST (Stalin) y conductor en 1ra ronda si faltan (placas inoperativo)}
+                            {--backfill-coordinator-signatures : Paquete firmado Villanueva (misma firma) en todas las inspecciones inoperativo}
                             {--dry-run : Solo simula, no crea registros}';
 
     protected $description = 'Crea inspecciones en fechas de inoperativo (Excel) con firma SST de Stalin y firma de conductor reutilizada';
@@ -188,6 +189,10 @@ class SeedInoperativePlateInspectionsCommand extends Command
 
         if ($this->option('backfill-pass-signatures')) {
             return $this->backfillInoperativePassSignatures($inspectorId, $dryRun);
+        }
+
+        if ($this->option('backfill-coordinator-signatures')) {
+            return $this->backfillCoordinatorBatchSignatures($dryRun, (int) $this->option('sent-by'));
         }
 
         $shiftToYear = trim((string) $this->option('shift-inspection-years-to'));
@@ -761,6 +766,82 @@ class SeedInoperativePlateInspectionsCommand extends Command
             true,
             0,
             'VILLANUEVA',
+        );
+    }
+
+    private function backfillCoordinatorBatchSignatures(bool $dryRun, int $sentBy): int
+    {
+        $donorBatchId = $this->coordinatorDonorBatchIdForBackfill('VILLANUEVA');
+
+        if ($donorBatchId === null) {
+            $this->error('No hay paquete firmado de Villanueva. Pásalo con --copy-coordinator-signature-from-batch=94 (o el ID que tenga firma).');
+
+            return self::FAILURE;
+        }
+
+        $donor = InspectionBatch::query()->find($donorBatchId);
+
+        if ($donor === null || ! filled($donor->signature_path)) {
+            $this->error("Paquete donante #{$donorBatchId} sin firma de coordinador.");
+
+            return self::FAILURE;
+        }
+
+        $this->info("Firma donante: paquete #{$donorBatchId} · {$donor->signer_name}");
+
+        $normalizedPlates = array_map(
+            static fn (string $plate): string => strtoupper(trim($plate)),
+            self::INOPERATIVE_PLATES,
+        );
+
+        $checklists = UnitChecklist::query()
+            ->where(function ($query) use ($normalizedPlates): void {
+                foreach ($normalizedPlates as $plate) {
+                    $query->orWhereRaw('upper(trim(plate_number)) = ?', [$plate]);
+                }
+            })
+            ->orderBy('plate_number')
+            ->orderBy('id')
+            ->get(['id', 'plate_number', 'first_inspected_on', 'first_result', 'inspection_batch_id']);
+
+        if ($checklists->isEmpty()) {
+            $this->warn('No hay inspecciones para las placas inoperativo.');
+
+            return self::SUCCESS;
+        }
+
+        $readyIds = [];
+        $skipped = [];
+
+        foreach ($checklists as $checklist) {
+            if (! in_array($checklist->first_result, ['approved', 'rejected'], true)) {
+                $skipped[] = "{$checklist->plate_number} id {$checklist->id}: 1ra sin cerrar";
+                continue;
+            }
+
+            $readyIds[] = (string) $checklist->id;
+        }
+
+        foreach ($skipped as $line) {
+            $this->warn($line);
+        }
+
+        if ($readyIds === []) {
+            $this->error('Ninguna inspección con 1ra cerrada para paquete/firma coordinador.');
+
+            return self::FAILURE;
+        }
+
+        $this->info('Inspecciones a enganchar y firmar como coordinador: '.count($readyIds));
+
+        return $this->sendPackages(
+            $readyIds,
+            $sentBy,
+            $dryRun,
+            true,
+            0,
+            'VILLANUEVA',
+            $donorBatchId,
         );
     }
 
@@ -1511,6 +1592,25 @@ class SeedInoperativePlateInspectionsCommand extends Command
         return Unit::query()->find((int) $unitId);
     }
 
+    private function coordinatorDonorBatchIdForBackfill(string $defaultCoordinatorName): ?int
+    {
+        $raw = trim((string) $this->option('copy-coordinator-signature-from-batch'));
+
+        if ($raw !== '' && $raw !== 'latest' && ctype_digit($raw)) {
+            $batch = InspectionBatch::query()->find((int) $raw);
+
+            return ($batch !== null && filled($batch->signature_path)) ? (int) $raw : null;
+        }
+
+        $name = trim((string) $this->option('fallback-coordinator-name'));
+
+        if ($name === '') {
+            $name = $defaultCoordinatorName;
+        }
+
+        return $this->findCoordinatorSignedBatch($name);
+    }
+
     private function resolveCoordinatorDonorBatchId(string $defaultCoordinatorName = ''): ?int
     {
         $useLatest = (bool) $this->option('sign-coordinator-from-latest-batch');
@@ -1521,7 +1621,9 @@ class SeedInoperativePlateInspectionsCommand extends Command
         }
 
         if ($raw !== '' && $raw !== 'latest' && ctype_digit($raw)) {
-            return (int) $raw;
+            $batch = InspectionBatch::query()->find((int) $raw);
+
+            return ($batch !== null && filled($batch->signature_path)) ? (int) $raw : null;
         }
 
         $name = trim((string) $this->option('fallback-coordinator-name'));
@@ -1530,12 +1632,17 @@ class SeedInoperativePlateInspectionsCommand extends Command
             $name = $defaultCoordinatorName;
         }
 
+        return $this->findCoordinatorSignedBatch($name);
+    }
+
+    private function findCoordinatorSignedBatch(string $coordinatorName): ?int
+    {
         $query = InspectionBatch::query()
             ->where('status', InspectionBatch::STATUS_SIGNED)
             ->whereNotNull('signature_path');
 
-        if ($name !== '') {
-            $query->whereHas('coordinator', fn ($q) => $q->where('name', 'ilike', '%'.$name.'%'));
+        if ($coordinatorName !== '') {
+            $query->whereHas('coordinator', fn ($q) => $q->where('name', 'ilike', '%'.$coordinatorName.'%'));
         }
 
         $batch = $query->latest('signed_at')->latest('id')->first();
